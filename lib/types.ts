@@ -50,6 +50,8 @@ export interface TabState {
   result?: Result;
   previousResult?: Result;
   append?: boolean;
+  /** Start of the most recent append's new URLs in the committed result. */
+  addedFrom?: number;
   progress?: Result;
   error?: string;
   stale?: boolean;

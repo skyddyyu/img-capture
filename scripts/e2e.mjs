@@ -5,12 +5,15 @@ import assert from 'node:assert/strict';
 import { startFixtureServer } from './fixture-server.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
-const artifacts = path.join(root, '.artifacts');
+const artifacts = path.join(root, '.artifacts', 'latest');
 const target = process.env.E2E_TARGET === 'edge' ? 'edge' : 'chrome';
 const reportName = `${target}${process.env.E2E_FILTER ? '-filtered' : ''}-e2e-report.json`;
-const extension = path.join(artifacts, `test-extension-${target}`);
+const extension = path.join(root, `.output/${target}-mv3`);
 await fs.mkdir(artifacts, { recursive: true });
-await fs.cp(path.join(root, `.output/${target}-mv3`), extension, { recursive: true });
+const screenshot = async (page, name) => {
+  if (process.env.E2E_SCREENSHOTS === '1')
+    await page.screenshot({ path: path.join(artifacts, `${target}-${name}.png`) });
+};
 const manifest = JSON.parse(await fs.readFile(path.join(extension, 'manifest.json'), 'utf8'));
 assert.deepEqual(
   manifest.permissions.sort(),
@@ -37,16 +40,13 @@ const test = async (name, fn) => {
 };
 let context;
 try {
-  context = await chromium.launchPersistentContext(
-    path.join(artifacts, `test-profile-${target}-${Date.now()}`),
-    {
-      channel: target === 'edge' ? 'msedge' : 'chrome',
-      headless: true,
-      ignoreDefaultArgs: ['--disable-extensions'],
-      args: ['--enable-unsafe-extension-debugging'],
-      viewport: { width: 1100, height: 900 },
-    },
-  );
+  context = await chromium.launchPersistentContext('', {
+    channel: target === 'edge' ? 'msedge' : 'chrome',
+    headless: true,
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: ['--enable-unsafe-extension-debugging'],
+    viewport: { width: 1100, height: 900 },
+  });
   const browserCdp = await context.browser().newBrowserCDPSession();
   const { id: extensionId } = await browserCdp.send('Extensions.loadUnpacked', { path: extension });
   const page = await context.newPage();
@@ -103,14 +103,14 @@ try {
     await page.mouse.click(x, y);
     await page
       .getByRole('region', { name: '范围选取工具条' })
-      .getByRole('button', { name: '提取', exact: true })
+      .getByRole('button', { name: '提取此区域', exact: true })
       .click();
     return waitState((value) => ['ready', 'empty', 'partial'].includes(value?.status));
   };
 
   await test('welcome and responsive layout', async () => {
     await panel.getByRole('button', { name: '选择网页模块', exact: true }).waitFor();
-    await panel.screenshot({ path: path.join(artifacts, `${target}-welcome.png`) });
+    await screenshot(panel, 'welcome');
     for (const width of [320, 440, 600]) {
       await panel.setViewportSize({ width, height: 900 });
       assert.equal(
@@ -147,7 +147,7 @@ try {
     await page.keyboard.press('ArrowUp');
     const rect = await page.locator('#first-image').boundingBox();
     await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    await page.screenshot({ path: path.join(artifacts, `${target}-selection.png`) });
+    await screenshot(page, 'selection');
     assert.equal((await state()).status, 'selecting');
     await page.keyboard.press('Enter');
     const current = await waitState((value) => value?.status === 'ready');
@@ -220,7 +220,7 @@ try {
     await panel.reload();
     await activate(secondId);
     await panel.locator('.returning-intro').waitFor();
-    await panel.screenshot({ path: path.join(artifacts, `${target}-returning.png`) });
+    await screenshot(panel, 'returning');
     await activate();
     await second.close();
   });
@@ -228,7 +228,7 @@ try {
     await panel.locator('.image-card').first().waitFor();
     assert.equal(await panel.locator('.image-card').count(), 10);
     await panel.locator('.thumbnail img').first().waitFor();
-    await panel.screenshot({ path: path.join(artifacts, `${target}-gallery.png`) });
+    await screenshot(panel, 'gallery');
     await panel
       .locator('.image-card')
       .first()
@@ -239,7 +239,7 @@ try {
     assert.equal(await panel.locator('.zoom-value').innerText(), '125%');
     await panel.getByRole('button', { name: '下一张', exact: true }).click();
     await panel.locator('.detail-preview img').waitFor();
-    await panel.screenshot({ path: path.join(artifacts, `${target}-detail.png`) });
+    await screenshot(panel, 'detail');
     await panel.getByRole('button', { name: '返回列表', exact: true }).click();
     const failed = panel
       .locator('.image-card')
@@ -275,8 +275,7 @@ try {
         `${width}px panel must show two complete thumbnail rows`,
       );
       assert.ok(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      if (width === 360)
-        await panel.screenshot({ path: path.join(artifacts, `${target}-compact-360.png`) });
+      if (width === 360) await screenshot(panel, 'compact-360');
     }
     assert.equal(await panel.locator('.scope-details').getAttribute('open'), null);
     await panel.setViewportSize({ width: 440, height: 900 });
@@ -305,7 +304,7 @@ try {
     assert.ok(fontSizes.every((size) => size >= 12));
     await panel.setViewportSize({ width: 320, height: 720 });
     assert.ok(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await panel.screenshot({ path: path.join(artifacts, `${target}-list-320.png`) });
+    await screenshot(panel, 'list-320');
     await panel.setViewportSize({ width: 440, height: 900 });
     await panel.getByRole('button', { name: '网格', exact: true }).click();
   });
@@ -340,7 +339,7 @@ try {
     await panel.getByLabel('缩略图大小', { exact: true }).selectOption('small');
     await panel.setViewportSize({ width: 320, height: 720 });
     assert.ok(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await panel.screenshot({ path: path.join(artifacts, `${target}-preferences-320.png`) });
+    await screenshot(panel, 'preferences-320');
     await panel.getByRole('button', { name: '知道了', exact: true }).focus();
     await panel.keyboard.press('Tab');
     assert.equal(
@@ -415,6 +414,41 @@ try {
     await panel.getByLabel('缩略图大小', { exact: true }).selectOption('medium');
     await panel.keyboard.press('Escape');
   });
+  await test('multi-select copies checked URLs in result order across views', async () => {
+    const resources = (await state()).result.resources;
+    await panel.evaluate(() =>
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            window.copiedLinks = text;
+          },
+        },
+      }),
+    );
+    await panel.getByRole('button', { name: '多选', exact: true }).click();
+    assert.ok(await panel.getByRole('button', { name: '复制已选 0 条' }).isDisabled());
+    const checks = panel.getByRole('checkbox');
+    await checks.nth(3).click();
+    await checks.nth(1).click();
+    await checks.nth(0).click();
+    await checks.nth(1).click();
+    await screenshot(panel, 'multi-select');
+    await panel.getByRole('button', { name: '列表', exact: true }).click();
+    assert.ok(await checks.nth(3).isChecked());
+    await panel.getByRole('button', { name: '复制已选 2 条' }).click();
+    assert.equal(
+      await panel.evaluate(() => window.copiedLinks),
+      [resources[0].url, resources[3].url].join('\n'),
+    );
+    await panel.getByRole('button', { name: '退出多选' }).click();
+    assert.equal(await checks.count(), 0);
+    await panel.getByRole('button', { name: '网格', exact: true }).click();
+    await panel.evaluate(() => {
+      delete navigator.clipboard;
+      delete window.copiedLinks;
+    });
+  });
   await test('manual clipboard fallback keeps every exact URL', async () => {
     await panel.evaluate(() =>
       Object.defineProperty(navigator, 'clipboard', {
@@ -433,6 +467,21 @@ try {
       (await state()).result.resources.map((item) => item.url),
     );
     await panel.getByRole('button', { name: '知道了', exact: true }).click();
+    await panel.getByRole('button', { name: '多选', exact: true }).click();
+    const signed = panel
+      .locator('.image-card')
+      .filter({ has: panel.locator('.card-name', { hasText: 'signed.svg' }) });
+    await signed.last().getByRole('checkbox').click();
+    await signed.first().getByRole('checkbox').click();
+    await panel.getByRole('button', { name: '复制已选 2 条' }).click();
+    assert.deepEqual(
+      (await panel.getByRole('textbox', { name: '待复制的链接' }).inputValue()).split('\n'),
+      (await state()).result.resources
+        .filter((item) => item.displayName === 'signed.svg')
+        .map((item) => item.url),
+    );
+    await panel.getByRole('button', { name: '知道了', exact: true }).click();
+    await panel.getByRole('button', { name: '退出多选' }).click();
   });
   await test('cancel preserves completed results and releases webpage events', async () => {
     const taskId = (await state()).result.taskId;
@@ -454,23 +503,33 @@ try {
     const toolbar = page.getByRole('region', { name: '范围选取工具条' });
     await toolbar.getByText('图片区域', { exact: false }).waitFor();
     assert.equal(
-      await toolbar.getByRole('button', { name: '提取', exact: true }).isVisible(),
+      await toolbar.getByRole('button', { name: '提取此区域', exact: true }).isVisible(),
       false,
     );
-    await page.screenshot({ path: path.join(artifacts, `${target}-selection-preview.png`) });
+    await screenshot(page, 'selection-preview');
     await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
     assert.equal((await state()).status, 'selecting', 'Click must lock without scanning');
-    const lockedPosition = await toolbar.boundingBox();
     await page.mouse.move(1050, 20);
     await page.mouse.click(1050, 20);
     assert.equal(await toolbar.locator('.description').textContent(), '图片区域');
+    await toolbar.getByText('更多范围与元素信息').click();
     const hierarchy = toolbar.getByRole('navigation', { name: '选区层级' });
     await hierarchy.getByRole('button', { name: '图片列表区域', exact: true }).click();
     await hierarchy.getByRole('button', { name: '图片区域', exact: true }).click();
     assert.equal(await hierarchy.locator('[aria-current="true"]').textContent(), '图片区域');
-    await toolbar.getByRole('button', { name: '扩大范围', exact: true }).click();
+    const expand = toolbar.getByRole('button', { name: /^扩大到/ });
+    const lockedPosition = await toolbar.boundingBox();
+    const parentPreview = page.locator('.expansion-box');
+    await expand.hover();
+    await parentPreview.waitFor();
+    const outline = page.locator('.box:not(.expansion-box)');
+    assert.equal(await toolbar.locator('.description').textContent(), '图片区域');
+    assert.deepEqual(await outline.boundingBox(), await page.locator('#first-image').boundingBox());
+    await toolbar.getByRole('button', { name: '提取此区域' }).hover();
+    await parentPreview.waitFor({ state: 'hidden' });
+    await expand.click();
     await toolbar.getByRole('button', { name: '缩小范围', exact: true }).click();
-    await toolbar.getByRole('button', { name: '扩大范围', exact: true }).click();
+    await expand.click();
     assert.deepEqual(
       await toolbar.boundingBox(),
       lockedPosition,
@@ -496,11 +555,11 @@ try {
         bounds.bottom <= innerHeight - 8
       );
     });
-    await page.screenshot({ path: path.join(artifacts, `${target}-selection-narrow.png`) });
+    await screenshot(page, 'selection-narrow');
     await page.setViewportSize({ width: 1100, height: 900 });
     await toolbar.getByRole('button', { name: '重新选取', exact: true }).click();
     assert.equal(
-      await toolbar.getByRole('button', { name: '提取', exact: true }).isVisible(),
+      await toolbar.getByRole('button', { name: '提取此区域', exact: true }).isVisible(),
       false,
     );
     await page.locator('#first-image').scrollIntoViewIfNeeded();
@@ -508,8 +567,8 @@ try {
     await page.mouse.move(newRect.x + newRect.width / 2, newRect.y + newRect.height / 2);
     await page.keyboard.press('Enter');
     await hierarchy.getByRole('button', { name: '内容卡片', exact: true }).click();
-    await page.screenshot({ path: path.join(artifacts, `${target}-selection-locked.png`) });
-    await toolbar.getByRole('button', { name: '提取', exact: true }).click();
+    await screenshot(page, 'selection-locked');
+    await toolbar.getByRole('button', { name: '提取此区域', exact: true }).click();
     const current = await waitState((value) => value?.status === 'ready');
     assert.equal(current.result.moduleSummary, 'article#first');
     assert.equal(current.result.resources.length, 1);
@@ -572,6 +631,7 @@ try {
     await toolbar.locator('.description').getByText('内容卡片', { exact: true }).waitFor();
     await page.keyboard.press('Enter');
     const hierarchy = toolbar.getByRole('navigation', { name: '选区层级' });
+    await toolbar.getByText('更多范围与元素信息').click();
     assert.equal(
       await hierarchy.locator('[aria-current="true"]').getAttribute('title'),
       'article#first',
@@ -587,8 +647,33 @@ try {
     );
     await hierarchy.getByRole('button', { name: '内容卡片', exact: true }).click();
     await toolbar.locator('.estimate').getByText('1 个图片元素（预估）', { exact: true }).waitFor();
-    await page.screenshot({ path: path.join(artifacts, `${target}-selection-recommended.png`) });
-    await toolbar.getByRole('button', { name: '提取', exact: true }).click();
+    await toolbar.getByRole('button', { name: '提取此区域' }).focus();
+    await page.keyboard.press('Tab');
+    const expand = toolbar.getByRole('button', { name: '扩大到图片列表区域' });
+    assert.ok(await expand.evaluate((button) => button.matches(':focus-visible')));
+    const outline = page.locator('.box:not(.expansion-box)');
+    const previewBox = page.locator('.expansion-box');
+    await previewBox.waitFor();
+    assert.deepEqual(await outline.boundingBox(), await page.locator('#first').boundingBox());
+    const expectedBounds = await page.locator('#module').evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const x = Math.max(0, rect.left - 3);
+      const y = Math.max(0, rect.top - 3);
+      return {
+        x,
+        y,
+        width: Math.min(innerWidth, rect.right + 3) - x,
+        height: Math.min(innerHeight, rect.bottom + 3) - y,
+      };
+    });
+    assert.deepEqual(await previewBox.boundingBox(), expectedBounds);
+    await screenshot(page, 'selection-expand-preview');
+    await page.keyboard.press('Enter');
+    await toolbar.locator('.description').getByText('图片列表区域', { exact: true }).waitFor();
+    await toolbar.getByRole('button', { name: '缩小范围' }).click();
+    await toolbar.locator('.description').getByText('内容卡片', { exact: true }).waitFor();
+    await screenshot(page, 'selection-recommended');
+    await toolbar.getByRole('button', { name: '提取此区域', exact: true }).click();
     const result = await waitState((value) => value?.status === 'ready');
     assert.equal(result.result.moduleSummary, 'article#first');
     assert.equal(result.result.resources.length, 1);
@@ -600,6 +685,7 @@ try {
         .getByText('1 个图片元素（预估）', { exact: true })
         .waitFor();
       await page.keyboard.press('Enter');
+      await toolbar.getByText('更多范围与元素信息').click();
       const expected = await page.locator(selector).evaluate((element) => element.localName);
       assert.ok(
         (await hierarchy.locator('[aria-current="true"]').getAttribute('title')).startsWith(
@@ -638,7 +724,7 @@ try {
         .waitFor();
     }
     await page.keyboard.press('Enter');
-    await page.screenshot({ path: path.join(artifacts, `${target}-selection-boundary.png`) });
+    await screenshot(page, 'selection-boundary');
 
     await page.evaluate(() => {
       const section = document.createElement('section');
@@ -692,30 +778,69 @@ try {
     await choose('#module');
   });
   await test('append keeps old URLs, deduplicates and can be undone', async () => {
-    const original = (await state()).result;
+    const original = (await choose('#module')).result;
+    const collect = async (previous) => {
+      await panel.getByRole('button', { name: '采集新图', exact: true }).first().click();
+      const current = await waitState(
+        (value) => value?.status === 'ready' && value.result.taskId !== previous.taskId,
+      );
+      return current.result;
+    };
+    const addImages = async (urls) =>
+      page.evaluate((urls) => {
+        const module = document.querySelector('#module');
+        for (const url of urls) {
+          const image = document.createElement('img');
+          image.src = url;
+          module.append(image);
+        }
+      }, urls);
+    const signed = '/filter-size-32x32.svg?token=exact#version';
     await page.evaluate(() => {
       document.querySelector('#module').querySelector('img').remove();
-      const image = document.createElement('img');
-      image.src = '/assets/appended.svg?token=exact#version';
-      document.querySelector('#module').append(image);
     });
-    await panel.getByRole('button', { name: '滚动后追加采集', exact: true }).click();
-    const appended = await waitState(
-      (value) => value?.status === 'ready' && value.result.taskId !== original.taskId,
-    );
-    assert.equal(appended.result.resources.length, original.resources.length + 1);
+    await addImages([signed, signed]);
+    const appended = await collect(original);
+    assert.equal(appended.resources.length, original.resources.length + 1);
     assert.ok(
       original.resources.every((image) =>
-        appended.result.resources.some((item) => item.url === image.url),
+        appended.resources.some((item) => item.url === image.url),
       ),
     );
-    assert.ok(
-      appended.result.resources.some((image) =>
-        image.url.endsWith('appended.svg?token=exact#version'),
-      ),
-    );
+    const summary = panel.locator('.append-summary');
+    await summary.getByText(`本次新增 1 张，共 ${appended.resources.length} 张`).waitFor();
+    await panel.getByRole('button', { name: '筛选与排序', exact: true }).click();
+    const hideSmall = panel.getByLabel('隐藏小图', { exact: false });
+    await hideSmall.check();
+    await summary.getByRole('button', { name: '查看新增' }).click();
+    const cards = panel.locator('.image-card');
+    assert.deepEqual(await cards.evaluateAll((nodes) => nodes.map((n) => n.dataset.imageUrl)), [
+      fixtureOrigin + signed,
+    ]);
+    assert.equal(await hideSmall.isChecked(), false);
+    await cards.first().getByRole('button', { name: '详情', exact: true }).click();
+    assert.equal(await panel.locator('#image-url').inputValue(), fixtureOrigin + signed);
+    await panel.keyboard.press('Escape');
+    await summary.getByRole('button', { name: '返回全部图片' }).click();
+    assert.ok(await hideSmall.isChecked());
+    await hideSmall.uncheck();
+    await panel.getByRole('button', { name: '筛选与排序', exact: true }).click();
+
+    const nextUrl = '/filter-size-32x32.svg?token=next#version';
+    await addImages([nextUrl]);
+    const second = await collect(appended);
+    assert.equal(second.resources.length, appended.resources.length + 1);
+    await summary.getByText(`本次新增 1 张，共 ${second.resources.length} 张`).waitFor();
+    await summary.getByRole('button', { name: '查看新增' }).click();
+    assert.equal(await cards.count(), 1);
+    assert.equal(await cards.first().getAttribute('data-image-url'), fixtureOrigin + nextUrl);
+    const unchanged = await collect(second);
+    assert.equal(unchanged.resources.length, second.resources.length);
+    await summary.waitFor({ state: 'hidden' });
+    assert.equal(await cards.count(), second.resources.length);
     await panel.getByRole('button', { name: '恢复上次结果', exact: true }).click();
-    await waitState((value) => value?.result.taskId === original.taskId);
+    await waitState((value) => value?.result.taskId === appended.taskId);
+    await summary.waitFor({ state: 'hidden' });
     await page.goto(fixtureOrigin);
     await choose('#module');
   });
@@ -732,14 +857,22 @@ try {
       .getByRole('button', { name: '缩小范围', exact: true })
       .click();
     await waitState((value) => value?.status === 'empty');
+    const emptyId = (await state()).result.taskId;
+    const collectFromEmpty = panel
+      .locator('.empty-actions')
+      .getByRole('button', { name: '采集新图', exact: true });
+    await collectFromEmpty.click();
+    await waitState((value) => value?.status === 'empty' && value.result.taskId !== emptyId);
+    assert.equal(await panel.locator('.append-summary').count(), 0);
     await page.evaluate(
       () => (document.querySelector('#empty').innerHTML = '<img src="added.svg">'),
     );
-    await panel.getByRole('button', { name: '重新提取', exact: true }).click();
+    await collectFromEmpty.click();
     assert.equal(
       (await waitState((value) => value?.status === 'ready')).result.resources.length,
       1,
     );
+    await panel.locator('.append-summary').getByText('本次新增 1 张，共 1 张').waitFor();
     await page.evaluate(() => document.querySelector('#empty').remove());
     await panel.getByRole('button', { name: '重新提取', exact: true }).click();
     await waitState((value) => value?.error?.includes('失效'));
@@ -951,9 +1084,197 @@ try {
     assert.equal(current.status, 'partial');
     assert.ok(current.result.resources.length > 0 && current.result.resources.length < 25);
     assert.equal(current.result.summary.uniqueCount, current.result.resources.length);
+    assert.equal(
+      current.result.summary.referenceCount,
+      current.result.resources.reduce((sum, item) => sum + item.referenceCount, 0),
+    );
     assert.ok(current.result.summary.partialReasons.some((item) => item.includes('容量')));
     const used = await worker.evaluate(() => chrome.storage.session.getBytesInUse(null));
     assert.ok(used < 6 * 1024 * 1024, `Storage usage ${used}`);
+  });
+  await test('size filters, area order and copying current results', async () => {
+    await page.goto(fixtureOrigin);
+    await grantAction();
+    await page.evaluate(() => {
+      const section = document.createElement('section');
+      section.id = 'size-fixture';
+      section.style.padding = '24px';
+      section.innerHTML = `<img id="only-small" src="/filter-size-128x128.svg">
+        <img src="/missing.png"><img src="/filter-size-1200x60.svg">
+        <img src="/filter-size-400x400.svg?signature=exact#one">
+        <div style="height:20px;background-image:url('/filter-size-320x500.svg')"></div>
+        <img data-src="/filter-size-96x32.svg">`;
+      document.body.prepend(section);
+    });
+    await page.waitForFunction(() => document.querySelector('#only-small').naturalWidth === 128);
+    const sizeFixture = await choose('#size-fixture');
+    assert.equal(
+      sizeFixture.result.resources.length,
+      6,
+      JSON.stringify(sizeFixture.result.summary),
+    );
+    await panel.getByRole('button', { name: '多选', exact: true }).click();
+    const cards = panel.locator('.image-card');
+    await cards.nth(0).getByRole('checkbox').click();
+    await cards.nth(2).getByRole('checkbox').click();
+    await panel.getByRole('button', { name: '筛选与排序', exact: true }).click();
+    await panel.getByLabel('隐藏小图', { exact: false }).check();
+    await panel.getByLabel('按尺寸从大到小', { exact: false }).check();
+    await panel.getByRole('button', { name: '复制当前 4 条' }).waitFor();
+    const expected = [
+      '/filter-size-400x400.svg?signature=exact#one',
+      '/filter-size-320x500.svg',
+      '/filter-size-1200x60.svg',
+      '/missing.png',
+    ].map((path) => fixtureOrigin + path);
+    await panel.waitForFunction(
+      (expected) =>
+        JSON.stringify(
+          [...document.querySelectorAll('.image-card')].map((card) => card.dataset.imageUrl),
+        ) === JSON.stringify(expected),
+      expected,
+    );
+    await panel.getByRole('button', { name: '列表', exact: true }).click();
+    await panel.evaluate(() =>
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            window.copiedLinks = text;
+          },
+        },
+      }),
+    );
+    await panel.getByRole('button', { name: '复制当前 4 条' }).click();
+    assert.equal(await panel.evaluate(() => window.copiedLinks), expected.join('\n'));
+    await panel.getByRole('button', { name: '复制已选 1 条' }).click();
+    assert.equal(await panel.evaluate(() => window.copiedLinks), expected[2]);
+    await cards.first().getByRole('button', { name: '详情', exact: true }).click();
+    await panel.getByRole('button', { name: '下一张', exact: true }).click();
+    assert.equal(await panel.locator('#image-url').inputValue(), expected[1]);
+    await panel.keyboard.press('Escape');
+    await choose('#only-small');
+    await panel.getByText('当前结果均为小图').waitFor();
+    assert.ok(await panel.getByRole('button', { name: '复制当前 0 条' }).isDisabled());
+    await panel.getByRole('button', { name: '显示全部 1 张图片' }).click();
+    assert.equal(await cards.count(), 1);
+
+    // Missing sizes beyond the virtualized viewport must participate without scrolling.
+    const largeUrls = await page.evaluate(() => {
+      const section = document.createElement('section');
+      section.id = 'size-virtual';
+      section.style.padding = '24px';
+      const urls = [];
+      for (let i = 0; i < 108; i++) {
+        const image = document.createElement('img');
+        const large = i < 105;
+        const url = new URL(
+          `/filter-size-${large ? '400x400' : '96x32'}.svg?item=${i}`,
+          location.origin,
+        ).href;
+        image.dataset.src = url;
+        section.append(image);
+        if (large) urls.push(url);
+      }
+      document.body.prepend(section);
+      return urls;
+    });
+    await choose('#size-virtual');
+    await panel.getByLabel('隐藏小图', { exact: false }).check();
+    await panel.getByRole('button', { name: '复制当前 105 条' }).waitFor();
+    await panel.getByText(/正在读取 \d+ 张图片的尺寸/).waitFor({ state: 'hidden' });
+    await panel.getByRole('button', { name: '复制当前 105 条' }).click();
+    assert.equal(await panel.evaluate(() => window.copiedLinks), largeUrls.join('\n'));
+    assert.ok((await cards.count()) < 105);
+  });
+  await test('cancelled scope changes keep the committed region and batches update earlier references', async () => {
+    await page.goto(`${fixtureOrigin}/perf?nodes=5000&images=130`);
+    const original = await choose('#performance > img:first-child');
+    assert.equal(original.result.resources.length, 1);
+    const command = (action) =>
+      panel.evaluate(
+        ([id, command]) =>
+          chrome.runtime.sendMessage({
+            type: 'COMMAND',
+            tabId: id,
+            command,
+            requestId: crypto.randomUUID(),
+          }),
+        [tabId, action],
+      );
+    await command('PARENT');
+    await command('CANCEL');
+    await command('RESCAN');
+    await waitState(
+      (value) => value?.status === 'ready' && value.result.taskId !== original.result.taskId,
+    );
+    const rescanned = (await state()).result;
+    assert.deepEqual(
+      rescanned.resources.map((i) => i.url),
+      original.result.resources.map((i) => i.url),
+    );
+    await page.evaluate(() => {
+      const section = document.querySelector('#performance');
+      section.append(section.querySelector('img').cloneNode());
+    });
+    await command('PARENT');
+    const expanded = (
+      await waitState(
+        (value) => value?.status === 'ready' && value.result.taskId !== rescanned.taskId,
+      )
+    ).result;
+    assert.equal(expanded.resources.length, 130);
+    assert.equal(expanded.resources[0].referenceCount, 2);
+    assert.equal(expanded.summary.referenceCount, 131);
+  });
+  await test('window and tab switches isolate selections and manual clipboard contents', async () => {
+    await panel.reload();
+    await activate();
+    await page.goto(fixtureOrigin);
+    const original = (await choose('#module')).result;
+    await panel.getByRole('button', { name: '重新选择模块', exact: true }).click();
+    await waitState((value) => value?.status === 'selecting');
+    const otherWindow = await worker.evaluate(
+      async () => (await chrome.windows.create({ url: 'about:blank', focused: false })).id,
+    );
+    try {
+      await worker.evaluate(
+        (windowId) => chrome.tabs.create({ windowId, active: true, url: 'about:blank' }),
+        otherWindow,
+      );
+      const reading = await panel.evaluate(
+        (tabId) => chrome.runtime.sendMessage({ type: 'GET_STATE', tabId }),
+        tabId,
+      );
+      assert.equal(reading.status, 'selecting');
+    } finally {
+      await worker.evaluate((id) => chrome.windows.remove(id), otherWindow);
+    }
+    await page.keyboard.press('Escape');
+    await waitState((value) => value?.status === 'ready');
+    await panel.evaluate(() =>
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new Error('Denied for test');
+          },
+        },
+      }),
+    );
+    await panel.getByRole('button', { name: '复制全部', exact: true }).click();
+    await panel.getByRole('textbox', { name: '待复制的链接' }).waitFor();
+    const newTab = await worker.evaluate(
+      async () => (await chrome.tabs.create({ active: true, url: 'about:blank' })).id,
+    );
+    try {
+      await panel.getByRole('button', { name: '选择网页模块', exact: true }).waitFor();
+      assert.equal(await panel.getByRole('dialog').count(), 0);
+    } finally {
+      await activate();
+      await worker.evaluate((id) => chrome.tabs.remove(id), newTab);
+    }
+    assert.equal((await state()).result.taskId, original.taskId);
   });
   assert.deepEqual(errors, [], 'Side panel has no uncaught application errors');
   await fs.writeFile(

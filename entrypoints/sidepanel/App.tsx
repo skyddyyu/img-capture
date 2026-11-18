@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
 import type { Command, ImageResource, Result, TabState } from '../../lib/types';
 import { SOURCE_LABELS } from '../../lib/types';
 import { retryPreview, subscribePreview, type PreviewState } from '../../lib/preview';
+import { SMALL_IMAGE_EDGE, sourceSize, useSizeFilter } from './useSizeFilter';
 import {
   THUMBNAIL_LAYOUT,
   usePreferences,
@@ -126,10 +127,14 @@ function ImageCard({
   image,
   onDetail,
   onCopy,
+  checked,
+  onToggle,
 }: {
   image: ImageResource;
   onDetail: () => void;
   onCopy: () => void;
+  checked?: boolean;
+  onToggle: () => void;
 }) {
   const ref = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(false);
@@ -148,17 +153,24 @@ function ImageCard({
   }, []);
   const preview = usePreview(image.url, visible);
   const source = image.sources[0];
-  const size = source?.naturalWidth
-    ? dimensions(source.naturalWidth, source.naturalHeight)
-    : dimensions(preview.width, preview.height);
+  const size = sourceSize(image) ?? preview;
   return (
-    <article ref={ref} className="image-card" data-image-url={image.url}>
+    <article ref={ref} className="image-card" data-image-url={image.url} data-checked={checked}>
       <div className="thumbnail-wrap">
         <button
           className="thumbnail checker"
-          onClick={onDetail}
-          aria-label={`查看 ${image.displayName} 详情`}
+          onClick={checked === undefined ? onDetail : onToggle}
+          role={checked === undefined ? undefined : 'checkbox'}
+          aria-checked={checked}
+          aria-label={
+            checked === undefined ? `查看 ${image.displayName} 详情` : `选择 ${image.displayName}`
+          }
         >
+          {checked !== undefined && (
+            <span className="selection-check" aria-hidden="true">
+              {checked && <Icon name="check" size={15} />}
+            </span>
+          )}
           {preview.status === 'ready' ? (
             <img
               src={image.url}
@@ -199,7 +211,7 @@ function ImageCard({
           {image.displayName}
         </button>
         <div className="card-meta">
-          <strong>{size}</strong>
+          <strong>{dimensions(size.width, size.height)}</strong>
           <span>{source ? SOURCE_LABELS[source.type] : '图片'}</span>
         </div>
         <input
@@ -234,6 +246,8 @@ function Gallery({
   view,
   thumbnailSize,
   focusUrl,
+  checkedUrls,
+  onToggle,
 }: {
   result: Result;
   scroller: React.RefObject<HTMLElement | null>;
@@ -243,6 +257,8 @@ function Gallery({
   view: ViewMode;
   thumbnailSize: ThumbnailSize;
   focusUrl?: string;
+  checkedUrls: Set<string> | null;
+  onToggle: (url: string) => void;
 }) {
   const grid = useRef<HTMLDivElement>(null);
   const focusedUrl = useRef<string | undefined>(undefined);
@@ -273,6 +289,7 @@ function Gallery({
     measure();
     const observer = new ResizeObserver(measure);
     if (grid.current) observer.observe(grid.current);
+    if (grid.current?.parentElement) observer.observe(grid.current.parentElement);
     if (scroller.current) observer.observe(scroller.current);
     return () => observer.disconnect();
   }, [scroller, view, thumbnailSize]);
@@ -331,6 +348,8 @@ function Gallery({
             image={image}
             onDetail={() => onDetail(from + index)}
             onCopy={() => onCopy(image.url)}
+            checked={checkedUrls?.has(image.url)}
+            onToggle={() => onToggle(image.url)}
           />
         ))}
       </div>
@@ -623,7 +642,13 @@ function Detail({
 export default function App() {
   const [tabId, setTabId] = useState<number>();
   const [state, setState] = useState<TabState>();
-  const [detail, setDetail] = useState<number | null>(null);
+  const [detail, setDetail] = useState<{ result: Result; index: number } | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [hideSmallInAll, setHideSmallInAll] = useState(false);
+  const [newView, setNewView] = useState<{ taskId: string; hideSmall: boolean } | null>(null);
+  const [largestFirst, setLargestFirst] = useState(false);
+  const [checkedUrls, setCheckedUrls] = useState<Set<string> | null>(null);
+  const multiSelectButton = useRef<HTMLButtonElement>(null);
   const [toast, setToast] = useState('');
   const [manualCopy, setManualCopy] = useState<string>();
   const [privacy, setPrivacy] = useState(false);
@@ -650,12 +675,13 @@ export default function App() {
     else setPrivacy(true);
   };
   const load = useCallback(async (id: number) => {
+    if (currentTab.current !== id) return;
     const request = ++readSequence.current;
     try {
       const next = await browser.runtime.sendMessage({ type: 'GET_STATE', tabId: id });
       if (currentTab.current === id && request === readSequence.current) setState(next);
     } catch {
-      if (currentTab.current === id)
+      if (currentTab.current === id && request === readSequence.current)
         setState({
           tabId: id,
           status: 'error',
@@ -673,6 +699,8 @@ export default function App() {
         currentTab.current = tab.id;
         setTabId(tab.id);
         setDetail(null);
+        setManualCopy(undefined);
+        setToast('');
         setState(undefined);
         listScroll.current = 0;
       }
@@ -700,7 +728,41 @@ export default function App() {
       clearTimeout(toastTimer.current);
     };
   }, [load]);
-  const result = state?.status === 'scanning' ? (state.progress ?? state.result) : state?.result;
+  const rawResult =
+    state?.status === 'scanning' && !state.append
+      ? (state.progress ?? state.result)
+      : state?.result;
+  const working = state?.status === 'selecting' || state?.status === 'scanning';
+  const addedFrom = state?.addedFrom;
+  const fullCount = rawResult?.resources.length ?? 0;
+  const addedCount = !working && addedFrom !== undefined ? Math.max(0, fullCount - addedFrom) : 0;
+  const viewingNew = !!newView && newView.taskId === rawResult?.taskId && addedCount > 0;
+  const scopedResult = useMemo(() => {
+    if (!viewingNew || !rawResult) return rawResult;
+    const resources = rawResult.resources.slice(addedFrom);
+    return {
+      ...rawResult,
+      resources,
+      summary: {
+        ...rawResult.summary,
+        uniqueCount: resources.length,
+        referenceCount: resources.reduce((sum, item) => sum + item.referenceCount, 0),
+      },
+    };
+  }, [viewingNew, rawResult, addedFrom]);
+  const hideSmall = viewingNew ? newView.hideSmall : hideSmallInAll;
+  const setHideSmall = (value: boolean) => {
+    if (viewingNew) setNewView({ ...newView, hideSmall: value });
+    else setHideSmallInAll(value);
+  };
+  const { result, pendingSizes } = useSizeFilter(
+    scopedResult,
+    hideSmall,
+    largestFirst,
+    state?.status !== 'scanning',
+  );
+  const totalCount = scopedResult?.resources.length ?? 0;
+  const sizeOptionsActive = hideSmall || largestFirst;
   useEffect(() => {
     if (!privacy && !settings && manualCopy === undefined) return;
     const original = dialogOpener.current;
@@ -743,10 +805,12 @@ export default function App() {
   }, [preferencesReady, onboardingCompleted, state?.result, state?.status]);
   useEffect(() => {
     setDetail(null);
+    setNewView(null);
+    setCheckedUrls(null);
     setFocusUrl(undefined);
     listScroll.current = 0;
     scroller.current?.scrollTo(0, 0);
-  }, [result?.taskId]);
+  }, [tabId, result?.taskId]);
   useLayoutEffect(() => {
     if (detail === null && scroller.current) scroller.current.scrollTop = listScroll.current;
   }, [detail]);
@@ -755,11 +819,13 @@ export default function App() {
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(''), 2600);
   };
-  const copy = async (text: string) => {
+  const copy = async (text: string, confirmation = '链接已复制') => {
+    const id = currentTab.current;
     try {
       await navigator.clipboard.writeText(text);
-      notify('链接已复制');
+      if (currentTab.current === id) notify(confirmation);
     } catch {
+      if (currentTab.current !== id) return;
       dialogOpener.current = document.activeElement as HTMLElement | null;
       setManualCopy(text);
     }
@@ -782,8 +848,20 @@ export default function App() {
       setBusy(false);
     }
   };
-  const working = state?.status === 'selecting' || state?.status === 'scanning';
-  const selectedImage = detail !== null && result?.resources[detail];
+  const selectedUrls =
+    checkedUrls && !working && result
+      ? result.resources.filter((image) => checkedUrls.has(image.url)).map((image) => image.url)
+      : null;
+  const toggleImage = (url: string) => {
+    setCheckedUrls((current) => {
+      if (!current) return current;
+      const next = new Set(current);
+      if (next.has(url)) next.delete(url);
+      else next.add(url);
+      return next;
+    });
+  };
+  const selectedImage = detail?.result.resources[detail.index];
   const backToGallery = () => {
     if (selectedImage) setFocusUrl(selectedImage.url);
     setDetail(null);
@@ -854,11 +932,11 @@ export default function App() {
             <span>当前为保存的结果。继续采集时请重新选择范围。</span>
           </div>
         )}
-        {selectedImage && result ? (
+        {detail && selectedImage ? (
           <Detail
-            result={result}
-            index={detail!}
-            setIndex={setDetail}
+            result={detail.result}
+            index={detail.index}
+            setIndex={(index) => setDetail({ ...detail, index })}
             onBack={backToGallery}
             onCopy={(text) => void copy(text)}
           />
@@ -982,28 +1060,76 @@ export default function App() {
             )}
             {result ? (
               <section className="results-section">
+                {addedCount > 0 && (
+                  <div className="append-summary">
+                    <span role="status">
+                      本次新增 <strong>{addedCount}</strong> 张，共 {fullCount} 张
+                    </span>
+                    <button
+                      className="text-button"
+                      onClick={() => {
+                        setNewView(viewingNew ? null : { taskId: result.taskId, hideSmall: false });
+                        setFocusUrl(undefined);
+                      }}
+                    >
+                      {viewingNew ? '返回全部图片' : '查看新增'}
+                    </button>
+                  </div>
+                )}
                 <div className="results-heading">
                   <div>
                     <h2>
-                      <strong>{result.resources.length}</strong> 张图片
+                      {hideSmall ? (
+                        <>
+                          显示 <strong>{result.resources.length}</strong> / {totalCount} 张
+                        </>
+                      ) : (
+                        <>
+                          <strong>{totalCount}</strong> {viewingNew ? '张新增图片' : '张图片'}
+                        </>
+                      )}
                     </h2>
                     <p>
-                      {result.summary.referenceCount} 处引用 ·{' '}
-                      {state?.status === 'scanning'
-                        ? '扫描中'
-                        : state?.status === 'partial'
-                          ? '部分完成'
-                          : '扫描完成'}
+                      {pendingSizes > 0 && !working ? (
+                        `正在读取 ${pendingSizes} 张图片的尺寸`
+                      ) : (
+                        <>
+                          {result.summary.referenceCount} 处引用 ·{' '}
+                          {state?.status === 'scanning'
+                            ? '扫描中'
+                            : state?.status === 'partial'
+                              ? '部分完成'
+                              : '扫描完成'}
+                        </>
+                      )}
                     </p>
                   </div>
-                  <button
-                    className="secondary small"
-                    disabled={!result.resources.length || working}
-                    onClick={() => void copy(result.resources.map((image) => image.url).join('\n'))}
-                  >
-                    <Icon name="copy" size={15} />
-                    复制全部
-                  </button>
+                  <div className="result-copy-actions">
+                    <button
+                      ref={multiSelectButton}
+                      className="secondary small"
+                      aria-pressed={!!selectedUrls}
+                      disabled={!result.resources.length || working}
+                      onClick={() => setCheckedUrls(selectedUrls ? null : new Set())}
+                    >
+                      多选
+                    </button>
+                    <button
+                      className="secondary small"
+                      disabled={!result.resources.length || working}
+                      onClick={() =>
+                        void copy(
+                          result.resources.map((image) => image.url).join('\n'),
+                          `已复制 ${result.resources.length} 条链接`,
+                        )
+                      }
+                    >
+                      <Icon name="copy" size={15} />
+                      {sizeOptionsActive || viewingNew
+                        ? `复制当前 ${result.resources.length} 条`
+                        : '复制全部'}
+                    </button>
+                  </div>
                 </div>
                 <div className="view-toolbar">
                   <div className="view-switch" role="group" aria-label="结果视图">
@@ -1027,14 +1153,42 @@ export default function App() {
                     </button>
                   </div>
                   <button
+                    className="text-button filter-toggle"
+                    aria-controls="result-filters"
+                    aria-expanded={filtersOpen}
+                    data-active={sizeOptionsActive}
+                    onClick={() => setFiltersOpen(!filtersOpen)}
+                  >
+                    {sizeOptionsActive ? '筛选与排序 · 已启用' : '筛选与排序'}
+                  </button>
+                  <button
                     className="text-button"
-                    title="先滚动网页加载更多图片，再追加到当前结果"
+                    title="先滚动网页加载更多图片，再采集当前选区的新链接"
                     disabled={busy || working || state?.stale}
                     onClick={() => void command('APPEND')}
                   >
                     <Icon name="plus" size={14} />
-                    滚动后追加采集
+                    采集新图
                   </button>
+                </div>
+                <div id="result-filters" className="result-filters" hidden={!filtersOpen}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={hideSmall}
+                      onChange={(event) => setHideSmall(event.target.checked)}
+                    />
+                    隐藏小图（长边 ≤ {SMALL_IMAGE_EDGE} px）
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={largestFirst}
+                      onChange={(event) => setLargestFirst(event.target.checked)}
+                    />
+                    按尺寸从大到小（像素面积）
+                  </label>
+                  <p>预览加载后更新尺寸。尺寸未知的图片会保留，按尺寸排序时排在末尾。</p>
                 </div>
                 {(result.summary.warnings.length > 0 ||
                   result.summary.partialReasons.length > 0 ||
@@ -1088,14 +1242,23 @@ export default function App() {
                     view={view}
                     thumbnailSize={thumbnailSize}
                     focusUrl={focusUrl}
+                    checkedUrls={selectedUrls ? checkedUrls : null}
+                    onToggle={toggleImage}
                     onDetail={(index) => {
                       listScroll.current = scroller.current?.scrollTop ?? 0;
                       setFocusUrl(undefined);
-                      setDetail(index);
+                      setDetail({ result, index });
                       scroller.current?.scrollTo(0, 0);
                     }}
                     onCopy={(text) => void copy(text)}
                   />
+                ) : totalCount > 0 ? (
+                  <div className="empty-result">
+                    <h3>当前结果均为小图</h3>
+                    <button className="secondary small" onClick={() => setHideSmall(false)}>
+                      显示全部 {totalCount} 张图片
+                    </button>
+                  </div>
                 ) : (
                   <div className="empty-result">
                     <Icon name="image" size={34} />
@@ -1115,7 +1278,7 @@ export default function App() {
                           disabled={busy || state?.stale}
                           onClick={() => void command('APPEND')}
                         >
-                          滚动后追加采集
+                          采集新图
                         </button>
                         <button
                           className="text-button"
@@ -1194,6 +1357,29 @@ export default function App() {
           </>
         )}
       </main>
+      {selectedUrls && detail === null && (
+        <div className="batch-copy-bar" role="group" aria-label="多选操作">
+          <button
+            className="text-button"
+            onClick={() => {
+              setCheckedUrls(null);
+              multiSelectButton.current?.focus();
+            }}
+          >
+            退出多选
+          </button>
+          <button
+            className="primary small"
+            disabled={!selectedUrls.length}
+            onClick={() =>
+              void copy(selectedUrls.join('\n'), `已复制 ${selectedUrls.length} 条链接`)
+            }
+          >
+            <Icon name="copy" size={15} />
+            复制已选 {selectedUrls.length} 条
+          </button>
+        </div>
+      )}
       <footer className="app-footer">
         <Icon name="shield" size={14} />
         <span>本地提取 · 无需账号</span>
@@ -1311,8 +1497,9 @@ export default function App() {
                 </dl>
                 <p>
                   先点击浏览器工具栏中的插件图标，再选择网页模块。悬停预览后单击或按 Enter
-                  锁定区域，点击层级路径或用 ↑ / ↓ 调整范围，再点“提取”或按 Enter
-                  确认。可用“重新选取”更换区域，Esc 取消。
+                  锁定区域。实线标记当前选区，指向或用 Tab 聚焦“扩大到…”可预览虚线范围。
+                  点击扩大按钮或用 ↑ / ↓ 调整，再点“提取此区域”确认。Esc 取消。
+                  在结果中点击“多选”，勾选缩略图后即可按列表顺序复制已选链接。
                 </p>
                 <p>
                   只读取你主动选择的页面区域。图片地址在本机处理，会话结果在浏览器重启后清除，不上传到我们的服务器。
@@ -1322,8 +1509,8 @@ export default function App() {
                   iframe、Shadow DOM 内部、Canvas 或内联图片。
                 </p>
                 <p>
-                  网页加载了新图片后，可点击“滚动后追加采集”保留已有图片并合并新链接。详情页用 ← / →
-                  切换、Esc 返回列表。这里发现的是网页提供的地址，不保证是最大尺寸原文件。
+                  网页加载了新图片后，点击“采集新图”。发现新链接时，点击“查看新增”可单独浏览本次新增图片。详情页用
+                  ← / → 切换、Esc 返回列表。这里发现的是网页提供的地址，不保证是最大尺寸原文件。
                 </p>
               </>
             ) : (

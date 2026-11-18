@@ -10,6 +10,44 @@ import {
 } from '../lib/selection';
 import type { Message, Result } from '../lib/types';
 
+function scopeLabel(element: Element) {
+  return element.localName === 'a' ? '链接容器' : regionLabel(element);
+}
+
+function scopeBounds(element: Element) {
+  const bounds = element.getBoundingClientRect();
+  const display = getComputedStyle(element).display;
+  // Inline links can wrap a much taller image. Include the rendered contents in the outline.
+  if (display !== 'inline' && display !== 'contents') return bounds;
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  const contents = range.getBoundingClientRect();
+  if (!contents.width && !contents.height) return bounds;
+  if (!bounds.width && !bounds.height) return contents;
+  const left = Math.min(bounds.left, contents.left);
+  const top = Math.min(bounds.top, contents.top);
+  return new DOMRect(
+    left,
+    top,
+    Math.max(bounds.right, contents.right) - left,
+    Math.max(bounds.bottom, contents.bottom) - top,
+  );
+}
+
+function positionOutline(box: HTMLElement, rect: DOMRect, margin = 0) {
+  const left = Math.max(0, rect.left - margin);
+  const top = Math.max(0, rect.top - margin);
+  const width = Math.min(innerWidth, rect.right + margin) - left;
+  const height = Math.min(innerHeight, rect.bottom + margin) - top;
+  box.hidden = width <= 0 || height <= 0;
+  Object.assign(box.style, {
+    left: `${left}px`,
+    top: `${top}px`,
+    width: `${Math.max(0, width)}px`,
+    height: `${Math.max(0, height)}px`,
+  });
+}
+
 export default defineContentScript({
   // Injected through activeTab only; runtime matches would make WXT add permanent host permissions.
   matches: [],
@@ -33,6 +71,7 @@ export default defineContentScript({
     let toolbarPosition: { left: number; top: number } | undefined;
     let host: HTMLDivElement | undefined;
     let box: HTMLDivElement | undefined;
+    let expansionBox: HTMLDivElement | undefined;
     let label: HTMLDivElement | undefined;
     let description: HTMLDivElement | undefined;
     let selectorInfo: HTMLElement | undefined;
@@ -91,12 +130,19 @@ export default defineContentScript({
     };
     const draw = () => {
       frame = 0;
-      if (!box || !label) return;
+      if (!box || !expansionBox || !label) return;
       const connected = !!candidate?.isConnected;
       if (estimateRoot !== candidate) startEstimate();
       box.hidden = !connected;
-      if (enlarge)
-        enlarge.disabled = !connected || candidate === document.body || !candidate?.parentElement;
+      const parent = connected && candidate !== document.body ? candidate?.parentElement : null;
+      if (enlarge) {
+        enlarge.disabled = !parent;
+        enlarge.textContent = parent ? `扩大到${scopeLabel(parent)}` : '已是最外层';
+      }
+      expansionBox.hidden = true;
+      if (locked && parent && enlarge?.matches(':hover, :focus-visible')) {
+        positionOutline(expansionBox, scopeBounds(parent), 3);
+      }
       if (shrink) shrink.disabled = !connected || !childPath.length;
       if (extract) extract.disabled = !connected || !locked;
       if (!connected) {
@@ -105,15 +151,10 @@ export default defineContentScript({
             ? '原区域已失效，请重新选取'
             : '将鼠标移到商品列表或图片区域';
       }
-      const rect = connected ? candidate!.getBoundingClientRect() : undefined;
+      const rect = connected ? scopeBounds(candidate!) : undefined;
       if (rect) {
-        Object.assign(box.style, {
-          left: `${rect.left}px`,
-          top: `${rect.top}px`,
-          width: `${rect.width}px`,
-          height: `${rect.height}px`,
-        });
-        if (description) description.textContent = regionLabel(candidate!);
+        positionOutline(box, rect);
+        if (description) description.textContent = scopeLabel(candidate!);
         if (selectorInfo)
           selectorInfo.textContent = `${elementSummary(candidate!)} · ${Math.round(rect.width)} × ${Math.round(rect.height)}`;
       }
@@ -215,13 +256,7 @@ export default defineContentScript({
         scheduleDraw();
         return;
       }
-      selected = candidate;
-      selectedPath = [...childPath];
-      void scan().catch((error) =>
-        send({ type: 'CONTENT_ERROR', taskId, documentToken, error: String(error) }).catch(
-          () => {},
-        ),
-      );
+      void scan(candidate, [...childPath]);
     };
     const move = (event: MouseEvent) => {
       if (locked) return;
@@ -280,6 +315,7 @@ export default defineContentScript({
       host?.remove();
       host = undefined;
       box = undefined;
+      expansionBox = undefined;
       label = undefined;
       description = undefined;
       selectorInfo = undefined;
@@ -301,36 +337,37 @@ export default defineContentScript({
         });
       }
     };
-    const scan = async () => {
+    const scan = async (root: Element, path: Element[]) => {
       stopSelection();
       cancelScan();
-      if (!selected?.isConnected) throw new Error('原模块已失效，请重新选择。');
-      const root = selected;
       const scanTask = taskId;
       const currentController = new AbortController();
       controller = currentController;
-      await send({ type: 'SCAN_START', taskId: scanTask, documentToken });
       try {
+        if (!root.isConnected) throw new Error('原模块已失效，请重新选择。');
+        await send({ type: 'SCAN_START', taskId: scanTask, documentToken });
         const result = await extractImages(
           root,
           {
             taskId: scanTask,
             documentToken,
             canParent: root !== document.body && !!root.parentElement,
-            canChild: selectedPath.length > 0,
+            canChild: path.length > 0,
           },
           currentController.signal,
           batches,
         );
         currentController.signal.throwIfAborted();
-        await batches(result);
-        currentController.signal.throwIfAborted();
-        await send({
+        const reply = await send({
           type: 'SCAN_DONE',
           taskId: scanTask,
           documentToken,
           result: { ...result, resources: [] },
         });
+        if (reply?.ok && !currentController.signal.aborted) {
+          selected = root;
+          selectedPath = path;
+        }
       } catch (error) {
         if (!currentController.signal.aborted) {
           await send({
@@ -411,6 +448,16 @@ export default defineContentScript({
       box = document.createElement('div');
       box.className = 'box';
       box.hidden = true;
+      expansionBox = document.createElement('div');
+      expansionBox.className = 'box expansion-box';
+      expansionBox.hidden = true;
+      expansionBox.setAttribute('aria-hidden', 'true');
+      css.textContent += `
+        .expansion-box{border:3px dashed #bb600b;background:#ffb65220}
+        .label[data-locked="true"] .description::before{content:"当前选区 · ";color:#ace5c9}
+        .scope-legend{font-size:12px;color:#eaf6ef}
+        .actions button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      `;
       label = document.createElement('div');
       label.className = 'label';
       label.dataset.locked = 'false';
@@ -440,6 +487,7 @@ export default defineContentScript({
         actions.append(button);
         return button;
       };
+      extract = makeButton('提取此区域', 'extract', confirmSelection);
       enlarge = makeButton('扩大范围', 'enlarge', () => {
         if (!candidate || candidate === document.body || !candidate.parentElement) return;
         childPath.push(candidate);
@@ -448,6 +496,8 @@ export default defineContentScript({
         renderHierarchy();
         scheduleDraw();
       });
+      for (const event of ['pointerenter', 'pointerleave', 'focus', 'blur'])
+        enlarge.addEventListener(event, scheduleDraw);
       shrink = makeButton('缩小范围', 'shrink', () => {
         if (!childPath.length) return;
         candidate = childPath.pop()!;
@@ -455,7 +505,6 @@ export default defineContentScript({
         renderHierarchy();
         scheduleDraw();
       });
-      extract = makeButton('提取', 'extract', confirmSelection);
       makeButton('重新选取', 'reselect', () => {
         locked = false;
         candidate = hovered = null;
@@ -480,10 +529,13 @@ export default defineContentScript({
       selectorInfo.className = 'selector';
       const technical = document.createElement('details');
       const summary = document.createElement('summary');
-      summary.textContent = '元素信息';
-      technical.append(summary, selectorInfo);
+      summary.textContent = '更多范围与元素信息';
+      technical.append(summary, breadcrumbs, selectorInfo);
       technical.addEventListener('toggle', scheduleDraw);
-      details.append(breadcrumbs, actions, technical);
+      const legend = document.createElement('p');
+      legend.className = 'scope-legend';
+      legend.textContent = '实线为当前选区，指向或聚焦扩大按钮可用虚线预览。';
+      details.append(actions, legend, technical);
       const estimateNote = document.createElement('div');
       estimateNote.className = 'estimate-note';
       estimateNote.textContent = '含背景 / 伪元素，未按图片地址去重';
@@ -502,7 +554,7 @@ export default defineContentScript({
       ])
         label.addEventListener(name, (event) => event.stopPropagation());
       label.style.cssText = 'left:16px;bottom:16px';
-      shadow.append(css, box, label);
+      shadow.append(css, expansionBox, box, label);
       document.documentElement.append(host);
       for (const name of [
         'pointerdown',
@@ -541,15 +593,12 @@ export default defineContentScript({
             selected !== document.body &&
             selected.parentElement
           ) {
-            selectedPath.push(selected);
-            selected = selected.parentElement;
-          } else if (message.command === 'CHILD' && selectedPath.length)
-            selected = selectedPath.pop()!;
-          void scan().catch((error) =>
-            send({ type: 'CONTENT_ERROR', taskId, documentToken, error: String(error) }).catch(
-              () => {},
-            ),
-          );
+            void scan(selected.parentElement, [...selectedPath, selected]);
+          } else if (message.command === 'CHILD' && selectedPath.length) {
+            void scan(selectedPath[selectedPath.length - 1]!, selectedPath.slice(0, -1));
+          } else {
+            void scan(selected, selectedPath);
+          }
         }
         return Promise.resolve({ ok: true });
       } catch (error) {

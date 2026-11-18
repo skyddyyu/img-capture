@@ -993,6 +993,22 @@ summary {
 .results-heading {
   margin-bottom: 8px;
 }
+.append-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: #e8f3ec;
+  color: var(--green);
+  font-size: 13px;
+}
+.append-summary button {
+  text-decoration: underline;
+}
 .results-heading h2 strong {
   font-size: 22px;
 }
@@ -1011,6 +1027,34 @@ summary {
   gap: 2px;
   background: #edf2eb;
 }
+.filter-toggle[data-active='true'] {
+  color: var(--green);
+  font-weight: 600;
+}
+.result-filters:not([hidden]) {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #f3f6f0;
+  font-size: 13px;
+}
+.result-filters label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.result-filters input {
+  margin: 0;
+  accent-color: var(--green);
+}
+.result-filters p {
+  font-size: 12px;
+  color: #52695b;
+}
 .view-switch button {
   font-size: 12px;
   padding: 4px 10px;
@@ -1024,6 +1068,45 @@ summary {
 }
 .thumbnail-wrap {
   position: relative;
+}
+.result-copy-actions,
+.batch-copy-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.result-copy-actions button[aria-pressed='true'] {
+  color: var(--green);
+  background: #e5f2ea;
+  border-color: var(--green);
+}
+.batch-copy-bar {
+  flex-shrink: 0;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: #fff;
+}
+.selection-check {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  background: #fff;
+  border: 2px solid #647a6e;
+  border-radius: 5px;
+}
+.image-card[data-checked='true'] {
+  border-color: var(--green);
+  box-shadow: inset 0 0 0 1px var(--green);
+}
+.image-card[data-checked='true'] .selection-check {
+  color: #fff;
+  background: var(--green);
+  border-color: var(--green);
 }
 .thumbnail-wrap:has(.preview-recovery) .preview-placeholder {
   padding: 6px 0 30px;

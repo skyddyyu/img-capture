@@ -5,6 +5,13 @@ import type { Message, Result, TabState } from '../lib/types';
 const PREFIX = 'tab:';
 const BUDGET = 5 * 1024 * 1024;
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+function updateCounts(result: Result) {
+  result.summary.uniqueCount = result.resources.length;
+  result.summary.referenceCount = result.resources.reduce(
+    (sum, item) => sum + item.referenceCount,
+    0,
+  );
+}
 const settledStatus = (result?: Result): TabState['status'] =>
   !result
     ? 'idle'
@@ -94,7 +101,7 @@ export default defineBackground(() => {
           Math.ceil(result.resources.length * (1 - available / bytes(result))),
         );
         result.resources.splice(-remove);
-        result.summary.uniqueCount = result.resources.length;
+        updateCounts(result);
         total = [...states.values()].reduce((sum, item) => sum + bytes(item), 0);
       }
     }
@@ -123,6 +130,7 @@ export default defineBackground(() => {
       const previousTask = state.taskId;
       state.taskId = crypto.randomUUID();
       state.result = state.previousResult;
+      delete state.addedFrom;
       delete state.previousResult;
       delete state.progress;
       delete state.append;
@@ -273,20 +281,20 @@ export default defineBackground(() => {
           };
           if (message.type === 'SCAN_DONE') {
             const previous = state.result;
+            delete state.addedFrom;
             if (state.append && previous) {
               const combined = new Map(previous.resources.map((item) => [item.url, item]));
               for (const item of state.progress.resources) combined.set(item.url, item);
               state.progress.resources = [...combined.values()].slice(0, 1000);
-              state.progress.summary.referenceCount = state.progress.resources.reduce(
-                (total, item) => total + item.referenceCount,
-                0,
-              );
+              // Map keeps existing URLs in place. New URLs form a suffix even after truncation.
+              if (state.progress.resources.length > previous.resources.length)
+                state.addedFrom = previous.resources.length;
               if (combined.size > 1000)
                 state.progress.summary.partialReasons.push('追加后达到 1000 张图片上限');
             }
-            state.previousResult = previous;
+            if (!state.append || state.addedFrom !== undefined) state.previousResult = previous;
             state.result = state.progress;
-            state.result.summary.uniqueCount = state.result.resources.length;
+            updateCounts(state.result);
             state.status = settledStatus(state.result);
             state.stale = false;
             delete state.progress;
@@ -312,6 +320,8 @@ export default defineBackground(() => {
       for (const state of states.values()) {
         if (state.tabId === info.tabId || !['selecting', 'scanning'].includes(state.status))
           continue;
+        const tab = await browser.tabs.get(state.tabId).catch(() => undefined);
+        if (tab?.windowId !== info.windowId) continue;
         state.taskId = crypto.randomUUID();
         state.status = settledStatus(state.result);
         delete state.progress;

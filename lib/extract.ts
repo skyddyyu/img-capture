@@ -60,7 +60,14 @@ export async function extractImages(
   let current: Element | null = root;
   let sliceStart = performance.now();
   let lastBatch = performance.now();
-  let lastCount = 0;
+  const changed = new Set<ImageResource>();
+  const flush = async () => {
+    if (!changed.size) return;
+    signal.throwIfAborted();
+    await onBatch({ ...result, resources: [...changed] });
+    changed.clear();
+    lastBatch = performance.now();
+  };
   const add = (
     raw: string,
     type: SourceType,
@@ -109,6 +116,7 @@ export async function extractImages(
       result.resources.push(resource);
     }
     resource.referenceCount++;
+    changed.add(resource);
     if (resource.sources.length < limits.sources) resource.sources.push(source);
     result.summary.referenceCount++;
   };
@@ -163,14 +171,7 @@ export async function extractImages(
     current = walker.nextNode() as Element | null;
     result.summary.uniqueCount = byUrl.size;
     result.summary.durationMs = Math.round(performance.now() - started);
-    if (
-      result.resources.length - lastCount >= 100 ||
-      (performance.now() - lastBatch > 300 && result.resources.length > lastCount)
-    ) {
-      await onBatch(structuredClone(result));
-      lastBatch = performance.now();
-      lastCount = result.resources.length;
-    }
+    if (changed.size >= 100 || performance.now() - lastBatch > 300) await flush();
     if (performance.now() - sliceStart >= 8) {
       await new Promise((resolve) => setTimeout(resolve, 0));
       sliceStart = performance.now();
@@ -179,5 +180,6 @@ export async function extractImages(
   signal.throwIfAborted();
   result.summary.uniqueCount = byUrl.size;
   result.summary.durationMs = Math.round(performance.now() - started);
+  await flush();
   return result;
 }

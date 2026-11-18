@@ -15,6 +15,8 @@ export async function startFixtureServer(port = 4173) {
     }
     if (url.pathname.endsWith('.svg')) {
       const id = url.pathname.split('/').pop().replace('.svg', '');
+      const dimensions = /^filter-size-(\d{1,4})x(\d{1,4})$/.exec(id);
+      const [, width, height] = dimensions ?? ['', '800', '560'];
       const colors = ['#d7e2c7', '#e8c9b2', '#b8d6d6', '#d6c7df', '#e9dbba', '#b7cdb8'];
       const color = colors[[...id].reduce((n, c) => n + c.charCodeAt(0), 0) % colors.length];
       res.writeHead(200, {
@@ -22,7 +24,7 @@ export async function startFixtureServer(port = 4173) {
         'Cache-Control': 'public,max-age=3600',
       });
       res.end(
-        `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="560" viewBox="0 0 800 560"><rect width="800" height="560" fill="${color}"/><circle cx="570" cy="180" r="110" fill="#ffffff50"/><path d="M0 430L210 180 420 410 570 300 800 520V560H0Z" fill="#ffffff80"/><text x="45" y="515" font-family="sans-serif" font-size="24" fill="#345641">${id.replace(/[^a-z0-9-]/gi, '')}</text></svg>`,
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 800 560"><rect width="800" height="560" fill="${color}"/><circle cx="570" cy="180" r="110" fill="#ffffff50"/><path d="M0 430L210 180 420 410 570 300 800 520V560H0Z" fill="#ffffff80"/><text x="45" y="515" font-family="sans-serif" font-size="24" fill="#345641">${id.replace(/[^a-z0-9-]/gi, '')}</text></svg>`,
       );
       return;
     }
