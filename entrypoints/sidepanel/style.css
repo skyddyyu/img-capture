@@ -615,9 +615,58 @@ button:not(:disabled):hover {
   font-size: 12px;
   color: #52695b;
 }
-.nav-arrows {
-  display: flex;
-  gap: 4px;
+.detail-preview-frame {
+  position: relative;
+}
+.detail-preview-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: #245542;
+}
+.detail-preview-arrow::before {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  border: 1px solid #dbe6dc;
+  border-radius: 50%;
+  background: #fafbf8f5;
+  box-shadow: 0 1px 5px #142f2838;
+  transition: background 0.15s;
+}
+.detail-preview-arrow > svg {
+  position: relative;
+}
+.detail-preview-arrow.previous {
+  left: 0;
+}
+.detail-preview-arrow.next {
+  right: 0;
+}
+.detail-preview-arrow:not(:disabled):hover {
+  color: white;
+}
+.detail-preview-arrow:not(:disabled):hover::before {
+  background: var(--green);
+}
+.detail-preview-arrow:not(:disabled):active::before {
+  background: #10583f;
+}
+.detail-preview-arrow:focus-visible {
+  outline: none;
+}
+.detail-preview-arrow:focus-visible::before {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+.detail-preview-arrow:disabled {
+  opacity: 0.55;
+}
+.detail-preview-arrow:disabled::before {
+  box-shadow: none;
 }
 .detail-preview {
   height: 320px;
@@ -1229,8 +1278,8 @@ summary {
 .detail-content {
   padding: 14px;
 }
-.detail-shortcuts {
-  margin: 10px 0 16px;
+.url-field + .technical-details {
+  margin-top: 12px;
 }
 .technical-details {
   border-top: 1px solid var(--border);

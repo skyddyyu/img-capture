@@ -18,6 +18,8 @@ type IconName =
   | 'download'
   | 'arrow'
   | 'back'
+  | 'chevron-left'
+  | 'chevron-right'
   | 'refresh'
   | 'external'
   | 'close'
@@ -52,6 +54,8 @@ const paths: Record<IconName, React.ReactNode> = {
   download: <path d="M12 3v12m-4-4 4 4 4-4M5 15v5h14v-5" />,
   arrow: <path d="M4 12h16m-6-6 6 6-6 6" />,
   back: <path d="M20 12H4m6-6-6 6 6 6" />,
+  'chevron-left': <path d="m15 6-6 6 6 6" />,
+  'chevron-right': <path d="m9 6 6 6-6 6" />,
   refresh: (
     <>
       <path d="M20 7v5h-5M4 17v-5h5" />
@@ -395,6 +399,7 @@ function Detail({
   onCopy: (text: string) => void;
 }) {
   const image = result.resources[index]!;
+  const imageCount = result.resources.length;
   const url = useMemo(() => previewUrl(image), [image]);
   const preview = usePreview(url);
   const [zoom, setZoom] = useState<number | null>(null);
@@ -427,16 +432,13 @@ function Detail({
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault();
         setIndex(
-          Math.max(
-            0,
-            Math.min(result.resources.length - 1, index + (event.key === 'ArrowRight' ? 1 : -1)),
-          ),
+          Math.max(0, Math.min(imageCount - 1, index + (event.key === 'ArrowRight' ? 1 : -1))),
         );
       }
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [index, result.resources.length, onBack, setIndex]);
+  }, [index, imageCount, onBack, setIndex]);
   return (
     <section className="detail">
       <div className="detail-nav">
@@ -444,27 +446,9 @@ function Detail({
           <Icon name="back" />
           返回列表
         </button>
-        <span>
-          {index + 1} / {result.resources.length}
+        <span role="status">
+          {index + 1} / {imageCount}
         </span>
-        <div className="nav-arrows">
-          <button
-            className="icon-button"
-            disabled={index === 0}
-            aria-label="上一张"
-            onClick={() => setIndex(index - 1)}
-          >
-            <Icon name="back" />
-          </button>
-          <button
-            className="icon-button"
-            disabled={index === result.resources.length - 1}
-            aria-label="下一张"
-            onClick={() => setIndex(index + 1)}
-          >
-            <Icon name="arrow" />
-          </button>
-        </div>
       </div>
       <div className="detail-summary">
         <h2 title={image.displayName}>{image.displayName}</h2>
@@ -510,45 +494,74 @@ function Detail({
           )}
         </div>
       </div>
-      <div
-        ref={scroller}
-        className={`detail-preview checker ${zoom === null ? 'fit' : ''} ${expanded ? 'expanded' : ''}`}
-      >
-        {preview.status === 'ready' ? (
-          <img
-            src={url}
-            referrerPolicy="no-referrer"
-            alt={source?.alt || image.displayName}
-            style={
-              zoom === null
-                ? {}
-                : {
-                    width: `${(preview.width * zoom) / 100}px`,
-                    maxWidth: 'none',
-                    maxHeight: 'none',
-                  }
-            }
-          />
-        ) : (
-          <div className="preview-placeholder">
-            <Icon name="image" size={42} />
-            <p>{preview.status === 'failed' ? '图片暂时无法预览' : '正在加载图片'}</p>
-            {preview.status === 'failed' && (
-              <>
-                <p className="muted">
-                  {image.svg ? '你仍可以保存 SVG 文件。' : '你仍可以复制链接或打开图片地址。'}
-                </p>
-                <button className="secondary" onClick={() => retryPreview(url)}>
-                  <Icon name="refresh" /> 重试预览
-                </button>
-                {image.url && (
-                  <button className="text-button" onClick={() => void browser.tabs.create({ url })}>
-                    打开链接
+      <div className="detail-preview-frame">
+        <div
+          ref={scroller}
+          className={`detail-preview checker ${zoom === null ? 'fit' : ''} ${expanded ? 'expanded' : ''}`}
+        >
+          {preview.status === 'ready' ? (
+            <img
+              src={url}
+              referrerPolicy="no-referrer"
+              alt={source?.alt || image.displayName}
+              style={
+                zoom === null
+                  ? {}
+                  : {
+                      width: `${(preview.width * zoom) / 100}px`,
+                      maxWidth: 'none',
+                      maxHeight: 'none',
+                    }
+              }
+            />
+          ) : (
+            <div className="preview-placeholder">
+              <Icon name="image" size={42} />
+              <p>{preview.status === 'failed' ? '图片暂时无法预览' : '正在加载图片'}</p>
+              {preview.status === 'failed' && (
+                <>
+                  <p className="muted">
+                    {image.svg ? '你仍可以保存 SVG 文件。' : '你仍可以复制链接或打开图片地址。'}
+                  </p>
+                  <button className="secondary" onClick={() => retryPreview(url)}>
+                    <Icon name="refresh" /> 重试预览
                   </button>
-                )}
-              </>
-            )}
-          </div>
+                  {image.url && (
+                    <button
+                      className="text-button"
+                      onClick={() => void browser.tabs.create({ url })}
+                    >
+                      打开链接
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+        {imageCount > 1 && (
+          <>
+            <button
+              className="detail-preview-arrow previous"
+              disabled={index === 0}
+              aria-label="上一张"
+              aria-keyshortcuts="ArrowLeft"
+              title="上一张（←）"
+              onClick={() => setIndex(index - 1)}
+            >
+              <Icon name="chevron-left" size={22} />
+            </button>
+            <button
+              className="detail-preview-arrow next"
+              disabled={index === imageCount - 1}
+              aria-label="下一张"
+              aria-keyshortcuts="ArrowRight"
+              title="下一张（→）"
+              onClick={() => setIndex(index + 1)}
+            >
+              <Icon name="chevron-right" size={22} />
+            </button>
+          </>
         )}
       </div>
       <div className="zoom-bar">
@@ -603,7 +616,6 @@ function Detail({
             />
           </>
         )}
-        <p className="muted detail-shortcuts">← / → 切换图片 · Esc 返回列表</p>
         <details className="technical-details">
           <summary>来源节点与技术信息</summary>
           <dl className="metadata">

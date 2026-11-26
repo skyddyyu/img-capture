@@ -231,18 +231,44 @@ try {
     assert.equal(await panel.locator('.image-card').count(), 10);
     await panel.locator('.thumbnail img').first().waitFor();
     await screenshot(panel, 'gallery');
+    await panel.setViewportSize({ width: 360, height: 863 });
     await panel
       .locator('.image-card')
       .first()
       .getByRole('button', { name: '详情', exact: true })
       .click();
     await panel.locator('.detail-preview img').waitFor();
+    const frame = panel.locator('.detail-preview-frame');
+    const previous = frame.getByRole('button', { name: '上一张', exact: true });
+    const next = frame.getByRole('button', { name: '下一张', exact: true });
+    const previewBounds = await frame.boundingBox();
+    const previousBounds = await previous.boundingBox();
+    const nextBounds = await next.boundingBox();
+    assert.equal(previousBounds.x, previewBounds.x);
+    assert.equal(nextBounds.x + nextBounds.width, previewBounds.x + previewBounds.width);
+    assert.equal(previousBounds.y, nextBounds.y);
+    for (const { width, height } of [previousBounds, nextBounds]) {
+      assert.equal(width, 44);
+      assert.equal(height, 44);
+    }
+    assert.equal(await previous.isDisabled(), true);
+    assert.equal(
+      await panel.getByText('← / → 切换图片 · Esc 返回列表', { exact: true }).count(),
+      0,
+    );
     await panel.getByRole('button', { name: '放大', exact: true }).click();
     assert.equal(await panel.locator('.zoom-value').innerText(), '125%');
-    await panel.getByRole('button', { name: '下一张', exact: true }).click();
+    await next.click({ position: { x: 5, y: 22 } });
+    await panel.getByRole('button', { name: '适应窗口', exact: true }).waitFor();
     await panel.locator('.detail-preview img').waitFor();
+    assert.equal(await panel.locator('.detail-nav > span').innerText(), '2 / 10');
+    await panel.mouse.move(0, 0);
     await screenshot(panel, 'detail');
+    await previous.click({ position: { x: 39, y: 22 } });
+    assert.equal(await panel.locator('.detail-nav > span').innerText(), '1 / 10');
+    assert.equal(await previous.isDisabled(), true);
     await panel.getByRole('button', { name: '返回列表', exact: true }).click();
+    await panel.setViewportSize({ width: 440, height: 900 });
     const failed = panel
       .locator('.image-card')
       .filter({ has: panel.locator('.card-name', { hasText: 'missing.png' }) });
