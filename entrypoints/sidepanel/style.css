@@ -561,15 +561,6 @@ button:not(:disabled):hover {
   font-size: 12px;
   white-space: nowrap;
 }
-.card-url {
-  color: #52695b;
-  font-family: monospace;
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 7px;
-}
 .card-actions {
   display: flex;
   justify-content: space-between;
@@ -1118,13 +1109,25 @@ summary {
 .card-url {
   display: none;
   width: 100%;
+  margin-top: 6px;
   border: 1px solid #d4dfd5;
   border-radius: 4px;
   background: #f4f7f1;
-  padding: 5px;
+  padding: 4px 6px;
+  font-family: ui-monospace, Consolas, monospace;
   font-size: 12px;
+  line-height: 16px;
   color: #465e4d;
-  user-select: text;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  resize: none;
+}
+.card-url:focus {
+  overflow-y: auto;
+}
+.card-url:focus-visible {
+  outline-width: 2px;
+  outline-offset: 1px;
 }
 .card-actions {
   margin-top: 7px;

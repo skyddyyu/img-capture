@@ -235,13 +235,15 @@ function ImageCard({
           <span>{source ? SOURCE_LABELS[source.type] : '图片'}</span>
         </div>
         {image.url && (
-          <input
+          <textarea
             className="card-url"
             aria-label={`${image.displayName} 完整地址`}
             title={image.url}
+            rows={2}
             readOnly
             value={image.url}
             onFocus={(event) => event.currentTarget.select()}
+            onBlur={(event) => (event.currentTarget.scrollTop = 0)}
           />
         )}
         <div className="card-actions">

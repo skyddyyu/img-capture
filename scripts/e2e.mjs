@@ -282,20 +282,40 @@ try {
     assert.equal(await panel.locator('.scope-details').getAttribute('open'), null);
     await panel.setViewportSize({ width: 440, height: 900 });
   });
-  await test('list view exposes selectable full URLs and readable text', async () => {
+  await test('list view wraps URLs and keeps complete addresses selectable and copyable', async () => {
     await panel.getByRole('button', { name: '列表', exact: true }).click();
     await panel.locator('.list-view').waitFor();
+    await panel.setViewportSize({ width: 320, height: 720 });
     const signed = panel
       .locator('.image-card')
       .filter({ has: panel.locator('.card-name', { hasText: 'signed.svg' }) })
       .first();
-    const input = signed.locator('.card-url');
-    await input.focus();
-    const selected = await input.evaluate((node) =>
+    const address = signed.getByRole('textbox', { name: 'signed.svg 完整地址', exact: true });
+    const expected = `${fixtureOrigin}/assets/signed.svg?size=100&token=abc#one`;
+    assert.equal(await address.inputValue(), expected);
+    assert.equal(await address.getAttribute('title'), expected);
+    assert.ok(
+      await address.evaluate(
+        (node) => node.scrollWidth === node.clientWidth && node.scrollHeight > node.clientHeight,
+      ),
+    );
+    await address.focus();
+    const selected = await address.evaluate((node) =>
       node.value.slice(node.selectionStart, node.selectionEnd),
     );
-    assert.equal(selected, await input.inputValue());
-    assert.ok(selected.includes('token=abc#one'));
+    assert.equal(selected, expected);
+    await address.press('End');
+    await panel.waitForFunction(
+      () =>
+        document.activeElement?.classList.contains('card-url') &&
+        document.activeElement.scrollTop > 0,
+    );
+    await address.press('Tab');
+    assert.equal(await address.evaluate((node) => node.scrollTop), 0);
+    const copy = signed.getByRole('button', { name: '复制链接', exact: true });
+    const copyBounds = await copy.boundingBox();
+    const cardBounds = await signed.boundingBox();
+    assert.ok(copyBounds.y + copyBounds.height <= cardBounds.y + cardBounds.height);
     const fontSizes = await panel
       .locator('.card-name, .card-meta, .card-actions button, .card-url')
       .evaluateAll((nodes) =>
@@ -304,11 +324,27 @@ try {
           .map((node) => parseFloat(getComputedStyle(node).fontSize)),
       );
     assert.ok(fontSizes.every((size) => size >= 12));
-    await panel.setViewportSize({ width: 320, height: 720 });
     assert.ok(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await copy.blur();
     await screenshot(panel, 'list-320');
+    await panel.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (text) => (window.__copiedListUrl = text) },
+      });
+    });
+    try {
+      await copy.click();
+      assert.equal(await panel.evaluate(() => window.__copiedListUrl), expected);
+    } finally {
+      await panel.evaluate(() => {
+        delete navigator.clipboard;
+        delete window.__copiedListUrl;
+      });
+    }
     await panel.setViewportSize({ width: 440, height: 900 });
     await panel.getByRole('button', { name: '网格', exact: true }).click();
+    assert.equal(await panel.getByRole('textbox', { name: 'signed.svg 完整地址' }).count(), 0);
   });
   await test('detail prioritizes facts, keyboard navigation and focus restoration', async () => {
     await panel.locator('.thumbnail').first().click();
