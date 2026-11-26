@@ -1,4 +1,5 @@
 import { cssUrls, normalizeUrl } from './urls';
+import { isSvgCandidate, svgTarget } from './inline-svg';
 
 export interface RegionEstimate {
   imageElements: number;
@@ -12,19 +13,21 @@ export interface RegionEstimate {
 
 export const ESTIMATE_LIMITS = { nodes: 1_000, time: 120, slice: 4 };
 
-function imageSources(element: Element) {
+function imageSources(element: Element, explicit = false) {
   const valid = (raw: string) => !!normalizeUrl(raw, element.baseURI);
   const cssImage = (raw: string) => raw !== 'none' && cssUrls(raw).some(valid);
   const win = element.ownerDocument.defaultView!;
+  const style = win.getComputedStyle(element);
   const image =
-    element.localName === 'img' &&
-    [
-      (element as HTMLImageElement).currentSrc || element.getAttribute('src') || '',
-      ...['data-src', 'data-original', 'data-lazy-src'].map(
-        (attribute) => element.getAttribute(attribute) || '',
-      ),
-    ].some(valid);
-  const background = cssImage(win.getComputedStyle(element).backgroundImage);
+    isSvgCandidate(element, explicit, style) ||
+    (element.localName === 'img' &&
+      [
+        (element as HTMLImageElement).currentSrc || element.getAttribute('src') || '',
+        ...['data-src', 'data-original', 'data-lazy-src'].map(
+          (attribute) => element.getAttribute(attribute) || '',
+        ),
+      ].some(valid));
+  const background = cssImage(style.backgroundImage);
   const pseudo = ['::before', '::after'].some((name) => {
     const style = win.getComputedStyle(element, name);
     return (
@@ -39,6 +42,8 @@ function imageSources(element: Element) {
 
 /** Prefer a nearby image container without climbing to page-wide wrappers. */
 export function recommendRegion(target: Element): Element {
+  const svg = svgTarget(target);
+  if (svg) return svg;
   const started = performance.now();
   if (target.matches('img, picture, iframe, body, main, header, footer, nav') || target.shadowRoot)
     return target;
@@ -57,7 +62,7 @@ export function recommendRegion(target: Element): Element {
     target.matches(
       'section, article, li, figure, ul, ol, [role="listitem"], [role="list"], [role="grid"]',
     ) ||
-    (module(target) && target.querySelector('img, picture'))
+    (module(target) && target.querySelector('img, picture, svg'))
   )
     return target;
   const win = target.ownerDocument.defaultView!;
@@ -120,7 +125,7 @@ export async function estimateRegion(
     estimate.visited++;
     if (element.localName === 'iframe') estimate.iframe = true;
     if (element.shadowRoot) estimate.shadow = true;
-    const sources = imageSources(element);
+    const sources = imageSources(element, element === root);
     if (sources.image || sources.background || sources.pseudo) estimate.imageElements++;
     if (sources.background) estimate.backgroundElements++;
     if (sources.pseudo) estimate.pseudoElements++;

@@ -88,7 +88,7 @@ try {
     }
     const current = await state();
     throw new Error(
-      `State wait timed out: ${JSON.stringify({ status: current?.status, error: current?.error, notice: current?.notice, count: current?.result?.resources.length, progress: current?.progress?.resources.length, summary: current?.result?.summary })}`,
+      `State wait timed out: ${JSON.stringify({ status: current?.status, error: current?.error, count: current?.result?.resources.length, progress: current?.progress?.resources.length, summary: current?.result?.summary })}`,
     );
   };
   const choose = async (selector) => {
@@ -154,6 +154,8 @@ try {
     assert.equal(current.result.moduleSummary, 'section#module.grid');
     assert.equal(current.result.resources.length, 10);
     assert.equal(current.result.summary.referenceCount, 11);
+    await panel.getByRole('heading', { name: '10 张图片', exact: true }).waitFor();
+    assert.equal(await panel.locator('.results-heading p').count(), 0);
     assert.equal(
       current.result.resources.find((item) => item.url.endsWith('/green.svg')).referenceCount,
       2,
@@ -771,10 +773,8 @@ try {
       { tabId, obsolete },
     );
     assert.equal((await state()).result.taskId, previous.taskId);
-    assert.equal(
-      await panel.getByRole('button', { name: '重新提取', exact: true }).isDisabled(),
-      true,
-    );
+    await panel.locator('button[title="重新扫描当前模块"]:disabled').waitFor();
+    assert.equal(await panel.getByText(/当前为保存的结果|已恢复上次结果/).count(), 0);
     await choose('#module');
   });
   await test('append keeps old URLs, deduplicates and can be undone', async () => {
@@ -847,8 +847,10 @@ try {
   await test('empty state, parent/child adjustment, rescan and removed modules', async () => {
     const current = await choose('#empty');
     assert.equal(current.status, 'empty');
+    await panel.getByRole('heading', { name: '0 张图片', exact: true }).waitFor();
+    assert.equal(await panel.getByText('这个模块还没有发现图片').count(), 0);
     await panel
-      .locator('.empty-actions')
+      .locator('.module-actions')
       .getByRole('button', { name: '扩大范围', exact: true })
       .click();
     await waitState((value) => value?.status === 'ready');
@@ -859,7 +861,7 @@ try {
     await waitState((value) => value?.status === 'empty');
     const emptyId = (await state()).result.taskId;
     const collectFromEmpty = panel
-      .locator('.empty-actions')
+      .locator('.view-toolbar')
       .getByRole('button', { name: '采集新图', exact: true });
     await collectFromEmpty.click();
     await waitState((value) => value?.status === 'empty' && value.result.taskId !== emptyId);
@@ -876,24 +878,106 @@ try {
     await page.evaluate(() => document.querySelector('#empty').remove());
     await panel.getByRole('button', { name: '重新提取', exact: true }).click();
     await waitState((value) => value?.error?.includes('失效'));
+    await panel.getByRole('alert').filter({ hasText: '原模块已失效' }).waitFor();
   });
   await test('unsupported resources and embedded boundaries', async () => {
     let current = await choose('#unsafe');
     assert.equal(current.status, 'empty');
     assert.equal(current.result.summary.skippedCount, 2);
     assert.ok(current.result.summary.warnings.some((item) => item.includes('Canvas')));
+    await panel.getByRole('heading', { name: '0 张图片', exact: true }).waitFor();
+    assert.equal(await panel.getByText(/跳过 2 处|Canvas 画布暂不支持/).count(), 0);
+    assert.equal(await panel.getByRole('button', { name: '换个区域', exact: true }).count(), 0);
     current = await choose('#boundaries');
     assert.equal(current.result.resources.length, 0);
     assert.ok(current.result.summary.warnings.some((item) => item.includes('iframe')));
+  });
+  await test('inline SVG is collected by default, previewed, and saved as a file', async () => {
+    const current = await choose('#svg-module');
+    assert.equal(current.status, 'ready');
+    assert.equal(current.result.resources.length, 2);
+    const [linked, svg] = current.result.resources;
+    assert.equal(linked.url, fixtureOrigin + '/assets/wide.svg');
+    assert.equal(svg.url, undefined);
+    assert.equal(svg.displayName, '品牌插画.svg');
+    assert.equal(svg.sources[0].type, 'inline-svg');
+    assert.match(svg.svg, /fill: rgb\(19, 95, 67\)/);
+    assert.match(svg.svg, /url\(&quot;#brand-gradient&quot;\)/);
+    assert.doesNotMatch(svg.svg, /onload=/);
+    assert.ok(current.result.summary.warnings.some((message) => message.includes('内联 SVG')));
+
+    const card = panel.locator('.image-card').filter({ hasText: svg.displayName });
+    await card.locator('.thumbnail img').waitFor();
+    assert.equal(await panel.getByText('部分内联 SVG', { exact: false }).count(), 0);
+    assert.equal(await card.locator('.thumbnail img').evaluate((img) => img.naturalWidth), 160);
+    const pixels = await card.locator('.thumbnail img').evaluate(async (img) => {
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return [[...ctx.getImageData(4, 4, 1, 1).data], [...ctx.getImageData(80, 40, 1, 1).data]];
+    });
+    assert.deepEqual(pixels[0], [19, 95, 67, 255]);
+    assert.ok(pixels[1][0] > 0 && pixels[1][2] > 0);
+    assert.equal(await card.getByRole('button', { name: '复制链接' }).count(), 0);
+    await panel.evaluate(() => {
+      window.copiedSvgFixture = '';
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (text) => (window.copiedSvgFixture = text) },
+      });
+    });
+    await panel.getByRole('button', { name: '复制全部链接', exact: true }).click();
+    assert.equal(await panel.evaluate(() => window.copiedSvgFixture), linked.url);
+    await panel.evaluate(() => {
+      delete navigator.clipboard;
+      delete window.copiedSvgFixture;
+    });
+    await panel.getByRole('button', { name: '多选', exact: true }).click();
+    assert.equal(await panel.getByRole('checkbox', { name: /品牌插画/ }).count(), 0);
+    await panel.getByRole('button', { name: '多选', exact: true }).click();
+
+    await card.getByRole('button', { name: '查看 品牌插画.svg 详情' }).click();
+    const detail = panel.locator('.detail');
+    await detail.locator('.detail-preview img').waitFor();
+    assert.equal(await detail.getByRole('button', { name: '打开图片地址' }).count(), 0);
+    const [download] = await Promise.all([
+      panel.waitForEvent('download'),
+      detail.getByRole('button', { name: '保存 SVG' }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), '品牌插画.svg');
+    assert.equal(await fs.readFile(await download.path(), 'utf8'), svg.svg);
+    await detail.getByRole('button', { name: '返回列表' }).click();
+    await panel.reload();
+    await activate();
+    await card.getByRole('button', { name: '保存 SVG' }).waitFor();
+
+    await page.locator('.svg-brand').evaluate((node) => node.after(node.cloneNode(true)));
+    await panel.getByRole('button', { name: '采集新图', exact: true }).click();
+    const appended = await waitState(
+      (value) => value?.status === 'ready' && value.taskId !== current.taskId,
+    );
+    assert.equal(appended.result.resources.length, 2);
+    assert.equal(appended.result.resources.find((image) => image.svg)?.referenceCount, 2);
+    assert.equal(appended.addedFrom, undefined);
+
+    const icon = await choose('#svg-module .svg-icon');
+    assert.equal(icon.result.resources.length, 1);
+    assert.equal(icon.result.resources[0].sources[0].naturalWidth, 24);
+    await panel
+      .getByRole('button', { name: icon.result.resources[0].displayName, exact: true })
+      .waitFor();
+    assert.equal(await panel.getByRole('button', { name: '多选', exact: true }).count(), 0);
+    await screenshot(panel, 'inline-svg');
   });
   await test('navigation makes old results stale and invalidates selection', async () => {
     await choose('#module');
     await page.evaluate(() => history.pushState({}, '', '/changed'));
     await waitState((value) => value?.stale === true);
-    assert.equal(
-      await panel.getByRole('button', { name: '重新提取', exact: true }).isDisabled(),
-      true,
-    );
+    await panel.locator('button[title="重新扫描当前模块"]:disabled').waitFor();
+    assert.equal(await panel.getByText(/当前为保存的结果/).count(), 0);
     await page.goto(fixtureOrigin);
     await choose('#module');
   });
@@ -997,10 +1081,12 @@ try {
     assert.equal(current.result.resources.length, 1000);
     assert.ok(current.result.summary.partialReasons.some((item) => item.includes('上限')));
     assert.ok((await panel.locator('.image-card').count()) < 100);
-    await panel
-      .locator('.result-warnings')
-      .getByRole('button', { name: '重新选择小范围', exact: true })
-      .waitFor();
+    await panel.getByRole('heading', { name: '1000 张图片', exact: true }).waitFor();
+    assert.equal(await panel.getByText(/部分完成|达到 1000 张图片上限/).count(), 0);
+    assert.equal(
+      await panel.getByRole('button', { name: '重新选择模块', exact: true }).isEnabled(),
+      true,
+    );
   });
   await test('virtualized focus restoration remains navigable in grid and list', async () => {
     const resources = (await state()).result.resources;
@@ -1154,7 +1240,7 @@ try {
     assert.equal(await panel.locator('#image-url').inputValue(), expected[1]);
     await panel.keyboard.press('Escape');
     await choose('#only-small');
-    await panel.getByText('当前结果均为小图').waitFor();
+    await panel.getByRole('heading', { name: '显示 0 / 1 张', exact: true }).waitFor();
     assert.ok(await panel.getByRole('button', { name: '复制当前 0 条' }).isDisabled());
     await panel.getByRole('button', { name: '显示全部 1 张图片' }).click();
     assert.equal(await cards.count(), 1);
@@ -1182,7 +1268,6 @@ try {
     await choose('#size-virtual');
     await panel.getByLabel('隐藏小图', { exact: false }).check();
     await panel.getByRole('button', { name: '复制当前 105 条' }).waitFor();
-    await panel.getByText(/正在读取 \d+ 张图片的尺寸/).waitFor({ state: 'hidden' });
     await panel.getByRole('button', { name: '复制当前 105 条' }).click();
     assert.equal(await panel.evaluate(() => window.copiedLinks), largeUrls.join('\n'));
     assert.ok((await cards.count()) < 105);

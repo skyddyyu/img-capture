@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
 import type { Command, ImageResource, Result, TabState } from '../../lib/types';
-import { SOURCE_LABELS } from '../../lib/types';
+import { previewUrl, resourceKey, SOURCE_LABELS } from '../../lib/types';
 import { retryPreview, subscribePreview, type PreviewState } from '../../lib/preview';
 import { SMALL_IMAGE_EDGE, sourceSize, useSizeFilter } from './useSizeFilter';
 import {
@@ -15,6 +15,7 @@ type IconName =
   | 'select'
   | 'image'
   | 'copy'
+  | 'download'
   | 'arrow'
   | 'back'
   | 'refresh'
@@ -48,6 +49,7 @@ const paths: Record<IconName, React.ReactNode> = {
       <path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3" />
     </>
   ),
+  download: <path d="M12 3v12m-4-4 4 4 4-4M5 15v5h14v-5" />,
   arrow: <path d="M4 12h16m-6-6 6 6-6 6" />,
   back: <path d="M20 12H4m6-6-6 6 6 6" />,
   refresh: (
@@ -123,14 +125,23 @@ function domain(url: string) {
   }
 }
 
+function saveSvg(url: string, name: string) {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+}
+
 function ImageCard({
   image,
+  index,
   onDetail,
   onCopy,
   checked,
   onToggle,
 }: {
   image: ImageResource;
+  index: number;
   onDetail: () => void;
   onCopy: () => void;
   checked?: boolean;
@@ -151,11 +162,18 @@ function ImageCard({
     if (ref.current) observer.observe(ref.current);
     return () => observer.disconnect();
   }, []);
-  const preview = usePreview(image.url, visible);
+  const url = useMemo(() => previewUrl(image), [image]);
+  const preview = usePreview(url, visible);
   const source = image.sources[0];
   const size = sourceSize(image) ?? preview;
   return (
-    <article ref={ref} className="image-card" data-image-url={image.url} data-checked={checked}>
+    <article
+      ref={ref}
+      className="image-card"
+      data-image-url={image.url}
+      data-image-index={index}
+      data-checked={checked}
+    >
       <div className="thumbnail-wrap">
         <button
           className="thumbnail checker"
@@ -173,7 +191,7 @@ function ImageCard({
           )}
           {preview.status === 'ready' ? (
             <img
-              src={image.url}
+              src={url}
               referrerPolicy="no-referrer"
               alt={source?.alt || image.displayName}
               draggable={false}
@@ -201,8 +219,10 @@ function ImageCard({
         </button>
         {preview.status === 'failed' && (
           <div className="preview-recovery">
-            <button onClick={() => retryPreview(image.url)}>重试</button>
-            <button onClick={() => void browser.tabs.create({ url: image.url })}>打开链接</button>
+            <button onClick={() => retryPreview(url)}>重试</button>
+            {image.url && (
+              <button onClick={() => void browser.tabs.create({ url: image.url })}>打开链接</button>
+            )}
           </div>
         )}
       </div>
@@ -214,18 +234,20 @@ function ImageCard({
           <strong>{dimensions(size.width, size.height)}</strong>
           <span>{source ? SOURCE_LABELS[source.type] : '图片'}</span>
         </div>
-        <input
-          className="card-url"
-          aria-label={`${image.displayName} 完整地址`}
-          title={image.url}
-          readOnly
-          value={image.url}
-          onFocus={(event) => event.currentTarget.select()}
-        />
+        {image.url && (
+          <input
+            className="card-url"
+            aria-label={`${image.displayName} 完整地址`}
+            title={image.url}
+            readOnly
+            value={image.url}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        )}
         <div className="card-actions">
-          <button onClick={onCopy}>
-            <Icon name="copy" size={14} />
-            复制链接
+          <button onClick={image.svg ? () => saveSvg(url, image.displayName) : onCopy}>
+            <Icon name={image.svg ? 'download' : 'copy'} size={14} />
+            {image.svg ? '保存 SVG' : '复制链接'}
           </button>
           <button onClick={onDetail}>
             详情
@@ -245,7 +267,7 @@ function Gallery({
   scrollTop,
   view,
   thumbnailSize,
-  focusUrl,
+  focusKey,
   checkedUrls,
   onToggle,
 }: {
@@ -256,12 +278,12 @@ function Gallery({
   scrollTop: number;
   view: ViewMode;
   thumbnailSize: ThumbnailSize;
-  focusUrl?: string;
+  focusKey?: string;
   checkedUrls: Set<string> | null;
   onToggle: (url: string) => void;
 }) {
   const grid = useRef<HTMLDivElement>(null);
-  const focusedUrl = useRef<string | undefined>(undefined);
+  const focusedKey = useRef<string | undefined>(undefined);
   const [layout, setLayout] = useState({ columns: 1, offset: 0, height: 800 });
   useLayoutEffect(() => {
     const measure = () => {
@@ -306,23 +328,21 @@ function Gallery({
   const from = startRow * layout.columns;
   const images = result.resources.slice(from, endRow * layout.columns);
   useEffect(() => {
-    if (!focusUrl || focusedUrl.current === focusUrl || !grid.current || !scroller.current) return;
-    const card = Array.from(grid.current.querySelectorAll<HTMLElement>('[data-image-url]')).find(
-      (node) => node.dataset.imageUrl === focusUrl,
-    );
+    if (!focusKey || focusedKey.current === focusKey || !grid.current || !scroller.current) return;
+    const index = result.resources.findIndex((item) => resourceKey(item) === focusKey);
+    if (index < 0) return;
+    const card = grid.current.querySelector<HTMLElement>(`[data-image-index="${index}"]`);
     if (card) {
-      focusedUrl.current = focusUrl;
+      focusedKey.current = focusKey;
       card.querySelector<HTMLButtonElement>('.thumbnail')?.focus({ preventScroll: true });
       const bounds = card.getBoundingClientRect();
       const viewport = scroller.current.getBoundingClientRect();
       if (bounds.top < viewport.top || bounds.bottom > viewport.bottom)
         card.scrollIntoView({ block: 'nearest' });
     } else {
-      const index = result.resources.findIndex((item) => item.url === focusUrl);
-      if (index >= 0)
-        scroller.current.scrollTop = layout.offset + Math.floor(index / layout.columns) * rowHeight;
+      scroller.current.scrollTop = layout.offset + Math.floor(index / layout.columns) * rowHeight;
     }
-  }, [focusUrl, layout.columns, layout.offset, scrollTop, result, rowHeight, scroller]);
+  }, [focusKey, layout.columns, layout.offset, scrollTop, result, rowHeight, scroller]);
   return (
     <div
       ref={grid}
@@ -344,12 +364,13 @@ function Gallery({
       >
         {images.map((image, index) => (
           <ImageCard
-            key={image.url}
+            key={resourceKey(image)}
             image={image}
+            index={from + index}
             onDetail={() => onDetail(from + index)}
-            onCopy={() => onCopy(image.url)}
-            checked={checkedUrls?.has(image.url)}
-            onToggle={() => onToggle(image.url)}
+            onCopy={() => image.url && onCopy(image.url)}
+            checked={image.url ? checkedUrls?.has(image.url) : undefined}
+            onToggle={() => image.url && onToggle(image.url)}
           />
         ))}
       </div>
@@ -372,7 +393,8 @@ function Detail({
   onCopy: (text: string) => void;
 }) {
   const image = result.resources[index]!;
-  const preview = usePreview(image.url);
+  const url = useMemo(() => previewUrl(image), [image]);
+  const preview = usePreview(url);
   const [zoom, setZoom] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
   const source = image.sources[0];
@@ -381,7 +403,7 @@ function Detail({
     setZoom(null);
     scroller.current?.scrollTo(0, 0);
     scroller.current?.closest('.app-main')?.scrollTo(0, 0);
-  }, [image.url]);
+  }, [url]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (
@@ -453,26 +475,37 @@ function Detail({
           </strong>
           <span>
             {image.formatHint} ·{' '}
-            {source?.isCandidate
-              ? '懒加载候选版本'
-              : source?.type === 'img'
-                ? '网页当前使用版本'
-                : '背景图片版本'}
+            {image.svg
+              ? '内联 SVG'
+              : source?.isCandidate
+                ? '懒加载候选版本'
+                : source?.type === 'img'
+                  ? '网页当前使用版本'
+                  : '背景图片版本'}
           </span>
         </div>
-        <p className="version-note">按网页提供的地址提取，不保证是最大尺寸原图。</p>
+        <p className="version-note">
+          {image.svg
+            ? '从页面生成的静态矢量文件。'
+            : '按网页提供的地址提取，不保证是最大尺寸原图。'}
+        </p>
         <div className="detail-primary">
-          <button className="primary" onClick={() => onCopy(image.url)}>
-            <Icon name="copy" />
-            复制链接
-          </button>
-          <button
-            className="secondary"
-            onClick={() => void browser.tabs.create({ url: image.url })}
-          >
-            <Icon name="external" />
-            打开图片地址
-          </button>
+          {image.url ? (
+            <>
+              <button className="primary" onClick={() => onCopy(url)}>
+                <Icon name="copy" />
+                复制链接
+              </button>
+              <button className="secondary" onClick={() => void browser.tabs.create({ url })}>
+                <Icon name="external" />
+                打开图片地址
+              </button>
+            </>
+          ) : (
+            <button className="primary" onClick={() => saveSvg(url, image.displayName)}>
+              <Icon name="download" /> 保存 SVG
+            </button>
+          )}
         </div>
       </div>
       <div
@@ -481,7 +514,7 @@ function Detail({
       >
         {preview.status === 'ready' ? (
           <img
-            src={image.url}
+            src={url}
             referrerPolicy="no-referrer"
             alt={source?.alt || image.displayName}
             style={
@@ -500,16 +533,17 @@ function Detail({
             <p>{preview.status === 'failed' ? '图片暂时无法预览' : '正在加载图片'}</p>
             {preview.status === 'failed' && (
               <>
-                <p className="muted">你仍可以复制链接或打开图片地址。</p>
-                <button className="secondary" onClick={() => retryPreview(image.url)}>
+                <p className="muted">
+                  {image.svg ? '你仍可以保存 SVG 文件。' : '你仍可以复制链接或打开图片地址。'}
+                </p>
+                <button className="secondary" onClick={() => retryPreview(url)}>
                   <Icon name="refresh" /> 重试预览
                 </button>
-                <button
-                  className="text-button"
-                  onClick={() => void browser.tabs.create({ url: image.url })}
-                >
-                  打开链接
-                </button>
+                {image.url && (
+                  <button className="text-button" onClick={() => void browser.tabs.create({ url })}>
+                    打开链接
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -552,17 +586,21 @@ function Detail({
         </button>
       </div>
       <div className="detail-content">
-        <label className="field-label" htmlFor="image-url">
-          图片完整地址
-        </label>
-        <textarea
-          id="image-url"
-          className="url-field"
-          readOnly
-          value={image.url}
-          rows={3}
-          onFocus={(event) => event.currentTarget.select()}
-        />
+        {image.url && (
+          <>
+            <label className="field-label" htmlFor="image-url">
+              图片完整地址
+            </label>
+            <textarea
+              id="image-url"
+              className="url-field"
+              readOnly
+              value={image.url}
+              rows={3}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+          </>
+        )}
         <p className="muted detail-shortcuts">← / → 切换图片 · Esc 返回列表</p>
         <details className="technical-details">
           <summary>来源节点与技术信息</summary>
@@ -577,14 +615,14 @@ function Detail({
             </div>
             <div>
               <dt>
-                {source?.type === 'img' || source?.type === 'lazy'
+                {image.svg || source?.type === 'img' || source?.type === 'lazy'
                   ? '页面显示尺寸'
                   : '承载元素尺寸'}
               </dt>
               <dd>{dimensions(source?.renderedWidth, source?.renderedHeight)}</dd>
             </div>
             <div>
-              <dt>格式（按地址推测）</dt>
+              <dt>{image.svg ? '格式' : '格式（按地址推测）'}</dt>
               <dd>{image.formatHint}</dd>
             </div>
             <div>
@@ -662,7 +700,7 @@ export default function App() {
     update: updatePreferences,
   } = usePreferences();
   const { view, thumbnailSize, onboardingCompleted } = preferences;
-  const [focusUrl, setFocusUrl] = useState<string>();
+  const [focusKey, setFocusKey] = useState<string>();
   const scroller = useRef<HTMLElement>(null);
   const listScroll = useRef(0);
   const currentTab = useRef<number | undefined>(undefined);
@@ -755,12 +793,7 @@ export default function App() {
     if (viewingNew) setNewView({ ...newView, hideSmall: value });
     else setHideSmallInAll(value);
   };
-  const { result, pendingSizes } = useSizeFilter(
-    scopedResult,
-    hideSmall,
-    largestFirst,
-    state?.status !== 'scanning',
-  );
+  const result = useSizeFilter(scopedResult, hideSmall, largestFirst, state?.status !== 'scanning');
   const totalCount = scopedResult?.resources.length ?? 0;
   const sizeOptionsActive = hideSmall || largestFirst;
   useEffect(() => {
@@ -807,7 +840,7 @@ export default function App() {
     setDetail(null);
     setNewView(null);
     setCheckedUrls(null);
-    setFocusUrl(undefined);
+    setFocusKey(undefined);
     listScroll.current = 0;
     scroller.current?.scrollTo(0, 0);
   }, [tabId, result?.taskId]);
@@ -848,10 +881,10 @@ export default function App() {
       setBusy(false);
     }
   };
-  const selectedUrls =
-    checkedUrls && !working && result
-      ? result.resources.filter((image) => checkedUrls.has(image.url)).map((image) => image.url)
-      : null;
+  const urls = result?.resources.flatMap((image) => (image.url ? [image.url] : [])) ?? [];
+  const svgOnly =
+    !!scopedResult?.resources.length && scopedResult.resources.every((image) => !image.url);
+  const selectedUrls = checkedUrls && !working ? urls.filter((url) => checkedUrls.has(url)) : null;
   const toggleImage = (url: string) => {
     setCheckedUrls((current) => {
       if (!current) return current;
@@ -863,7 +896,7 @@ export default function App() {
   };
   const selectedImage = detail?.result.resources[detail.index];
   const backToGallery = () => {
-    if (selectedImage) setFocusUrl(selectedImage.url);
+    if (selectedImage) setFocusKey(resourceKey(selectedImage));
     setDetail(null);
   };
   return (
@@ -908,7 +941,7 @@ export default function App() {
         }}
       >
         {state?.error && (
-          <div className="notice error" role="alert">
+          <div className="error-notice" role="alert">
             <Icon name="info" />
             <span>{state.error}</span>
             <button
@@ -918,18 +951,6 @@ export default function App() {
             >
               重新选择
             </button>
-          </div>
-        )}
-        {state?.notice && (
-          <div className="notice">
-            <Icon name="info" />
-            <span>{state.notice}</span>
-          </div>
-        )}
-        {state?.stale && state.result && (
-          <div className="notice warning">
-            <Icon name="info" />
-            <span>当前为保存的结果。继续采集时请重新选择范围。</span>
           </div>
         )}
         {detail && selectedImage ? (
@@ -1004,11 +1025,9 @@ export default function App() {
                       <strong>
                         {state?.status === 'selecting' ? '在网页上选择图片区域' : '正在提取图片…'}
                       </strong>
-                      <span>
-                        {state?.status === 'selecting'
-                          ? '单击锁定区域，再用层级或 ↑ / ↓ 调整，确认后提取'
-                          : '完成后可恢复上次结果。'}
-                      </span>
+                      {state?.status === 'selecting' && (
+                        <span>单击锁定区域，再用层级或 ↑ / ↓ 调整，确认后提取</span>
+                      )}
                     </div>
                     <button
                       className="text-button"
@@ -1069,7 +1088,7 @@ export default function App() {
                       className="text-button"
                       onClick={() => {
                         setNewView(viewingNew ? null : { taskId: result.taskId, hideSmall: false });
-                        setFocusUrl(undefined);
+                        setFocusKey(undefined);
                       }}
                     >
                       {viewingNew ? '返回全部图片' : '查看新增'}
@@ -1077,59 +1096,42 @@ export default function App() {
                   </div>
                 )}
                 <div className="results-heading">
-                  <div>
-                    <h2>
-                      {hideSmall ? (
-                        <>
-                          显示 <strong>{result.resources.length}</strong> / {totalCount} 张
-                        </>
-                      ) : (
-                        <>
-                          <strong>{totalCount}</strong> {viewingNew ? '张新增图片' : '张图片'}
-                        </>
-                      )}
-                    </h2>
-                    <p>
-                      {pendingSizes > 0 && !working ? (
-                        `正在读取 ${pendingSizes} 张图片的尺寸`
-                      ) : (
-                        <>
-                          {result.summary.referenceCount} 处引用 ·{' '}
-                          {state?.status === 'scanning'
-                            ? '扫描中'
-                            : state?.status === 'partial'
-                              ? '部分完成'
-                              : '扫描完成'}
-                        </>
-                      )}
-                    </p>
-                  </div>
-                  <div className="result-copy-actions">
-                    <button
-                      ref={multiSelectButton}
-                      className="secondary small"
-                      aria-pressed={!!selectedUrls}
-                      disabled={!result.resources.length || working}
-                      onClick={() => setCheckedUrls(selectedUrls ? null : new Set())}
-                    >
-                      多选
-                    </button>
-                    <button
-                      className="secondary small"
-                      disabled={!result.resources.length || working}
-                      onClick={() =>
-                        void copy(
-                          result.resources.map((image) => image.url).join('\n'),
-                          `已复制 ${result.resources.length} 条链接`,
-                        )
-                      }
-                    >
-                      <Icon name="copy" size={15} />
-                      {sizeOptionsActive || viewingNew
-                        ? `复制当前 ${result.resources.length} 条`
-                        : '复制全部'}
-                    </button>
-                  </div>
+                  <h2>
+                    {hideSmall ? (
+                      <>
+                        显示 <strong>{result.resources.length}</strong> / {totalCount} 张
+                      </>
+                    ) : (
+                      <>
+                        <strong>{totalCount}</strong> {viewingNew ? '张新增图片' : '张图片'}
+                      </>
+                    )}
+                  </h2>
+                  {(!svgOnly || working) && (
+                    <div className="result-copy-actions">
+                      <button
+                        ref={multiSelectButton}
+                        className="secondary small"
+                        aria-pressed={!!selectedUrls}
+                        disabled={!urls.length || working}
+                        onClick={() => setCheckedUrls(selectedUrls ? null : new Set())}
+                      >
+                        多选
+                      </button>
+                      <button
+                        className="secondary small"
+                        disabled={!urls.length || working}
+                        onClick={() => void copy(urls.join('\n'), `已复制 ${urls.length} 条链接`)}
+                      >
+                        <Icon name="copy" size={15} />
+                        {sizeOptionsActive || viewingNew
+                          ? `复制当前 ${urls.length} 条`
+                          : urls.length < result.resources.length
+                            ? '复制全部链接'
+                            : '复制全部'}
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <div className="view-toolbar">
                   <div className="view-switch" role="group" aria-label="结果视图">
@@ -1137,7 +1139,7 @@ export default function App() {
                       aria-pressed={view === 'grid'}
                       onClick={() => {
                         updatePreferences({ view: 'grid' });
-                        setFocusUrl(undefined);
+                        setFocusKey(undefined);
                       }}
                     >
                       网格
@@ -1146,7 +1148,7 @@ export default function App() {
                       aria-pressed={view === 'list'}
                       onClick={() => {
                         updatePreferences({ view: 'list' });
-                        setFocusUrl(undefined);
+                        setFocusKey(undefined);
                       }}
                     >
                       列表
@@ -1190,50 +1192,6 @@ export default function App() {
                   </label>
                   <p>预览加载后更新尺寸。尺寸未知的图片会保留，按尺寸排序时排在末尾。</p>
                 </div>
-                {(result.summary.warnings.length > 0 ||
-                  result.summary.partialReasons.length > 0 ||
-                  result.summary.skippedCount > 0) && (
-                  <div className="result-warnings">
-                    {[...result.summary.partialReasons, ...result.summary.warnings].map((text) => (
-                      <p key={text}>{text}</p>
-                    ))}
-                    {result.summary.skippedCount > 0 && (
-                      <p>跳过 {result.summary.skippedCount} 处不支持、无效或过长的引用。</p>
-                    )}
-                    <div className="warning-actions">
-                      {result.summary.partialReasons.length > 0 ? (
-                        <>
-                          <p>请缩小范围后继续采集，避免再次达到上限。</p>
-                          <button
-                            className="secondary small"
-                            disabled={busy || working || state?.stale || !result.canChild}
-                            onClick={() => void command('CHILD')}
-                          >
-                            缩小范围
-                          </button>
-                          <button
-                            className="secondary small"
-                            disabled={busy || working}
-                            onClick={() => void command('SELECT')}
-                          >
-                            重新选择小范围
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <p>可换选包含普通图片的区域，或打开图片链接检查。</p>
-                          <button
-                            className="secondary small"
-                            disabled={busy || working}
-                            onClick={() => void command('SELECT')}
-                          >
-                            换个区域
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
                 {result.resources.length ? (
                   <Gallery
                     result={result}
@@ -1241,12 +1199,12 @@ export default function App() {
                     scrollTop={scrollTop}
                     view={view}
                     thumbnailSize={thumbnailSize}
-                    focusUrl={focusUrl}
+                    focusKey={focusKey}
                     checkedUrls={selectedUrls ? checkedUrls : null}
                     onToggle={toggleImage}
                     onDetail={(index) => {
                       listScroll.current = scroller.current?.scrollTop ?? 0;
-                      setFocusUrl(undefined);
+                      setFocusKey(undefined);
                       setDetail({ result, index });
                       scroller.current?.scrollTo(0, 0);
                     }}
@@ -1254,43 +1212,11 @@ export default function App() {
                   />
                 ) : totalCount > 0 ? (
                   <div className="empty-result">
-                    <h3>当前结果均为小图</h3>
                     <button className="secondary small" onClick={() => setHideSmall(false)}>
                       显示全部 {totalCount} 张图片
                     </button>
                   </div>
-                ) : (
-                  <div className="empty-result">
-                    <Icon name="image" size={34} />
-                    <h3>{working ? '正在寻找图片' : '这个模块还没有发现图片'}</h3>
-                    <p>可扩大选取范围，或滚动网页加载图片后重新提取。</p>
-                    {!working && (
-                      <div className="empty-actions">
-                        <button
-                          className="primary small"
-                          disabled={busy || state?.stale || !result.canParent}
-                          onClick={() => void command('PARENT')}
-                        >
-                          扩大范围
-                        </button>
-                        <button
-                          className="secondary small"
-                          disabled={busy || state?.stale}
-                          onClick={() => void command('APPEND')}
-                        >
-                          采集新图
-                        </button>
-                        <button
-                          className="text-button"
-                          disabled={busy}
-                          onClick={() => void command('SELECT')}
-                        >
-                          重新选择区域
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+                ) : null}
               </section>
             ) : (
               !working &&
@@ -1435,7 +1361,7 @@ export default function App() {
                     value={view}
                     onChange={(event) => {
                       updatePreferences({ view: event.target.value as ViewMode });
-                      setFocusUrl(undefined);
+                      setFocusKey(undefined);
                     }}
                   >
                     <option value="grid">网格</option>
@@ -1450,7 +1376,7 @@ export default function App() {
                     value={thumbnailSize}
                     onChange={(event) => {
                       updatePreferences({ thumbnailSize: event.target.value as ThumbnailSize });
-                      setFocusUrl(undefined);
+                      setFocusKey(undefined);
                     }}
                   >
                     <option value="small">小 · 浏览更多图片</option>
@@ -1505,8 +1431,8 @@ export default function App() {
                   只读取你主动选择的页面区域。图片地址在本机处理，会话结果在浏览器重启后清除，不上传到我们的服务器。
                 </p>
                 <p>
-                  加载预览会访问原图片服务器。部分图片因站点限制无法显示，仍可复制链接。首版不读取
-                  iframe、Shadow DOM 内部、Canvas 或内联图片。
+                  加载链接图片的预览会访问原图片服务器。部分图片因站点限制无法显示，仍可复制链接。
+                  提取范围包括可独立显示的内联 SVG，暂不支持 Canvas 或 iframe、Shadow DOM 内的图片。
                 </p>
                 <p>
                   网页加载了新图片后，点击“采集新图”。发现新链接时，点击“查看新增”可单独浏览本次新增图片。详情页用

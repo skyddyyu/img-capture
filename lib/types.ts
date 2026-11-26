@@ -1,4 +1,4 @@
-export type SourceType = 'img' | 'background' | 'before' | 'after' | 'lazy';
+export type SourceType = 'img' | 'background' | 'before' | 'after' | 'lazy' | 'inline-svg';
 export interface ImageSource {
   type: SourceType;
   rawValue: string;
@@ -11,13 +11,20 @@ export interface ImageSource {
   visible: boolean;
   isCandidate: boolean;
 }
-export interface ImageResource {
+export type ImageResource = {
   id: string;
-  url: string;
   displayName: string;
   formatHint: string;
   referenceCount: number;
   sources: ImageSource[];
+} & ({ url: string; svg?: never } | { url?: never; svg: string });
+
+export function resourceKey(image: ImageResource) {
+  return image.url ?? image.svg!;
+}
+
+export function previewUrl(image: ImageResource) {
+  return image.url ?? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(image.svg!)}`;
 }
 export interface Summary {
   uniqueCount: number;
@@ -50,13 +57,12 @@ export interface TabState {
   result?: Result;
   previousResult?: Result;
   append?: boolean;
-  /** Start of the most recent append's new URLs in the committed result. */
+  /** Start of the most recent append's new resources in the committed result. */
   addedFrom?: number;
   progress?: Result;
   error?: string;
   stale?: boolean;
   lastViewed: number;
-  notice?: string;
 }
 export type Command = 'SELECT' | 'RESCAN' | 'APPEND' | 'PARENT' | 'CHILD' | 'CANCEL' | 'RESTORE';
 export type Message =
@@ -77,4 +83,5 @@ export const SOURCE_LABELS: Record<SourceType, string> = {
   before: '::before 背景',
   after: '::after 背景',
   lazy: '懒加载候选',
+  'inline-svg': '内联 SVG',
 };

@@ -65,6 +65,15 @@
       #boundaries {
         margin-top: 20px;
       }
+      #svg-module {
+        padding: 16px;
+      }
+      .svg-brand {
+        color: #135f43;
+      }
+      .svg-brand rect {
+        fill: currentColor;
+      }
     </style>
   </head>
   <body>
@@ -116,6 +125,28 @@
     <section id="boundaries">
       <iframe src="/frame" title="嵌入区域"></iframe>
       <div id="shadow-host"></div>
+    </section>
+    <section id="svg-module">
+      <img src="wide.svg" alt="有链接的图片" />
+      <svg class="svg-brand" width="160" height="80" viewBox="0 0 160 80">
+        <title>品牌插画</title>
+        <defs>
+          <linearGradient id="brand-gradient">
+            <stop offset="0" stop-color="#f00" />
+            <stop offset="1" stop-color="#00f" />
+          </linearGradient>
+        </defs>
+        <rect width="160" height="80" onload="void 0" />
+        <circle cx="80" cy="40" r="20" fill="url(#brand-gradient)" />
+      </svg>
+      <button aria-label="操作">
+        <svg class="svg-icon" aria-hidden="true" width="24" height="24" viewBox="0 0 24 24">
+          <path d="M0 0H24V24H0Z" />
+        </svg>
+      </button>
+      <svg width="140" height="50" viewBox="0 0 140 50" aria-label="外部资源">
+        <use href="outside.svg#external" />
+      </svg>
     </section>
     <button
       id="load-more"

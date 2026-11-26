@@ -1,4 +1,11 @@
 import { cssUrls, formatHint, imageName, normalizeUrl } from './urls';
+import {
+  exportInlineSvg,
+  isSvgCandidate,
+  SVG_MAX_BYTES,
+  SVG_SCAN_BUDGET,
+  svgName,
+} from './inline-svg';
 import type { ImageResource, ImageSource, Result, SourceType } from './types';
 
 export const LIMITS = { nodes: 20_000, resources: 1_000, time: 10_000, sources: 20 };
@@ -17,6 +24,7 @@ export function regionLabel(element: Element): string {
   const label = element.getAttribute('aria-label')?.trim();
   if (label) return label.slice(0, 60);
   if (element === element.ownerDocument.body) return '整个页面';
+  if (element.localName === 'svg') return '内联 SVG';
   if (element.localName === 'img' || element.localName === 'picture') return '图片区域';
   const hint = `${element.id} ${element.className} ${element.getAttribute('role') ?? ''}`;
   if (/product|商品/i.test(hint)) return '商品区域';
@@ -55,7 +63,8 @@ export async function extractImages(
       warnings: [],
     },
   };
-  const byUrl = new Map<string, ImageResource>();
+  const byKey = new Map<string, ImageResource>();
+  let svgBytes = 0;
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
   let current: Element | null = root;
   let sliceStart = performance.now();
@@ -68,19 +77,45 @@ export async function extractImages(
     changed.clear();
     lastBatch = performance.now();
   };
-  const add = (
+  const record = (
+    asset: { url: string } | { svg: string },
+    source: ImageSource,
+    svg?: ReturnType<typeof exportInlineSvg>,
+  ) => {
+    const key = 'url' in asset ? asset.url : asset.svg;
+    let resource = byKey.get(key);
+    if (!resource) {
+      if (byKey.size >= limits.resources) {
+        result.summary.partialReasons.push(`达到 ${limits.resources} 张图片上限`);
+        return;
+      }
+      const index = byKey.size + 1;
+      resource = {
+        ...asset,
+        id: `image-${byKey.size}`,
+        displayName:
+          'url' in asset ? imageName(asset.url, source.alt, index) : svgName(source.alt, index),
+        formatHint: 'url' in asset ? formatHint(asset.url) : 'SVG',
+        referenceCount: 0,
+        sources: [],
+      };
+      byKey.set(key, resource);
+      result.resources.push(resource);
+      if (svg) svgBytes += svg.bytes;
+    }
+    resource.referenceCount++;
+    changed.add(resource);
+    if (resource.sources.length < limits.sources) resource.sources.push(source);
+    result.summary.referenceCount++;
+  };
+  const sourceFor = (
     raw: string,
     type: SourceType,
     element: Element,
     style: CSSStyleDeclaration,
     rect: DOMRect,
   ) => {
-    const url = normalizeUrl(raw, element.baseURI);
-    if (!url) {
-      if (raw.trim()) result.summary.skippedCount++;
-      return;
-    }
-    const source: ImageSource = {
+    return {
       type,
       rawValue: raw.slice(0, 16384),
       elementSummary: elementSummary(element),
@@ -98,27 +133,20 @@ export async function extractImages(
         style.visibility !== 'hidden',
       isCandidate: type === 'lazy',
     };
-    let resource = byUrl.get(url);
-    if (!resource) {
-      if (byUrl.size >= limits.resources) {
-        result.summary.partialReasons.push(`达到 ${limits.resources} 张图片上限`);
-        return;
-      }
-      resource = {
-        id: `image-${byUrl.size}`,
-        url,
-        displayName: imageName(url, source.alt, byUrl.size + 1),
-        formatHint: formatHint(url),
-        referenceCount: 0,
-        sources: [],
-      };
-      byUrl.set(url, resource);
-      result.resources.push(resource);
-    }
-    resource.referenceCount++;
-    changed.add(resource);
-    if (resource.sources.length < limits.sources) resource.sources.push(source);
-    result.summary.referenceCount++;
+  };
+  const add = (
+    raw: string,
+    type: SourceType,
+    element: Element,
+    style: CSSStyleDeclaration,
+    rect: DOMRect,
+  ) => {
+    const url = normalizeUrl(raw, element.baseURI);
+    if (url) record({ url }, sourceFor(raw, type, element, style, rect));
+    else if (raw.trim()) result.summary.skippedCount++;
+  };
+  const warn = (message: string) => {
+    if (!result.summary.warnings.includes(message)) result.summary.warnings.push(message);
   };
   while (current) {
     signal.throwIfAborted();
@@ -133,8 +161,7 @@ export async function extractImages(
     const element = current;
     result.summary.visitedNodeCount++;
     if (element.localName === 'iframe' || element.shadowRoot) {
-      const warning = '首版不读取 iframe / Shadow DOM 内部内容';
-      if (!result.summary.warnings.includes(warning)) result.summary.warnings.push(warning);
+      warn('首版不读取 iframe / Shadow DOM 内部内容');
     }
     const style = win.getComputedStyle(element);
     const rect = element.getBoundingClientRect();
@@ -150,9 +177,24 @@ export async function extractImages(
         )
           add(candidate, 'lazy', element, style, rect);
       }
-    } else if (element.localName === 'canvas' || element.localName === 'svg') {
-      const warning = 'Canvas 与内联 SVG 不在首版提取范围内';
-      if (!result.summary.warnings.includes(warning)) result.summary.warnings.push(warning);
+    } else if (element.localName === 'canvas') {
+      warn('Canvas 画布暂不支持提取。');
+    } else if (isSvgCandidate(element, element === root, style, rect)) {
+      const svg = exportInlineSvg(element, style, rect, SVG_MAX_BYTES);
+      if (svg && (byKey.has(svg.markup) || svgBytes + svg.bytes <= SVG_SCAN_BUDGET)) {
+        const source = sourceFor('', 'inline-svg', element, style, rect);
+        const title = Array.from(element.children).find((child) => child.localName === 'title');
+        source.alt = (
+          element.getAttribute('aria-label')?.trim() ||
+          title?.textContent?.trim() ||
+          ''
+        ).slice(0, 400);
+        source.naturalWidth = svg.width;
+        source.naturalHeight = svg.height;
+        record({ svg: svg.markup }, source, svg);
+      } else {
+        warn('部分内联 SVG 依赖页面内容、包含暂不支持的元素或超过保存限额，已跳过。');
+      }
     }
     for (const url of new Set(cssUrls(style.backgroundImage)))
       add(url, 'background', element, style, rect);
@@ -169,7 +211,7 @@ export async function extractImages(
     }
     if (result.summary.partialReasons.length) break;
     current = walker.nextNode() as Element | null;
-    result.summary.uniqueCount = byUrl.size;
+    result.summary.uniqueCount = byKey.size;
     result.summary.durationMs = Math.round(performance.now() - started);
     if (changed.size >= 100 || performance.now() - lastBatch > 300) await flush();
     if (performance.now() - sliceStart >= 8) {
@@ -178,7 +220,7 @@ export async function extractImages(
     }
   }
   signal.throwIfAborted();
-  result.summary.uniqueCount = byUrl.size;
+  result.summary.uniqueCount = byKey.size;
   result.summary.durationMs = Math.round(performance.now() - started);
   await flush();
   return result;

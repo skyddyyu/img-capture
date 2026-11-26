@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { subscribePreview } from '../../lib/preview';
-import type { ImageResource, Result } from '../../lib/types';
+import { previewUrl, resourceKey, type ImageResource, type Result } from '../../lib/types';
 
 export const SMALL_IMAGE_EDGE = 128;
 
@@ -32,15 +32,16 @@ export function useSizeFilter(
     const subscriptions = resources
       .filter((image) => !sourceSize(image))
       .map((image) =>
-        subscribePreview(image.url, (preview) => {
+        subscribePreview(previewUrl(image), (preview) => {
+          const key = resourceKey(image);
           if (preview.status === 'ready' || preview.status === 'failed') {
             sizes.set(
-              image.url,
+              key,
               preview.width && preview.height
                 ? { width: preview.width, height: preview.height }
                 : null,
             );
-          } else if (!sizes.delete(image.url)) return;
+          } else if (!sizes.delete(key)) return;
           if (!frame)
             frame = requestAnimationFrame(() => {
               frame = 0;
@@ -56,10 +57,10 @@ export function useSizeFilter(
   }, [active, resources, resolvePreviews]);
 
   return useMemo(() => {
-    if (!result || !active) return { result, pendingSizes: 0 };
+    if (!result || !active) return result;
     const sized = result.resources.map((image) => ({
       image,
-      size: sourceSize(image) ?? previewSizes.get(image.url),
+      size: sourceSize(image) ?? previewSizes.get(resourceKey(image)),
     }));
     const visible = sized.filter(
       ({ size }) => !hideSmall || !size || Math.max(size.width, size.height) > SMALL_IMAGE_EDGE,
@@ -68,9 +69,6 @@ export function useSizeFilter(
       const area = (size: Size | null | undefined) => (size ? size.width * size.height : 0);
       visible.sort((a, b) => area(b.size) - area(a.size));
     }
-    return {
-      result: { ...result, resources: visible.map(({ image }) => image) },
-      pendingSizes: sized.filter(({ size }) => size === undefined).length,
-    };
+    return { ...result, resources: visible.map(({ image }) => image) };
   }, [result, active, hideSmall, largestFirst, previewSizes]);
 }

@@ -1,10 +1,29 @@
 import { browser } from 'wxt/browser';
+import { SVG_MAX_BYTES } from '../lib/inline-svg';
 import { isSupportedPage } from '../lib/urls';
-import type { Message, Result, TabState } from '../lib/types';
+import {
+  resourceKey,
+  type ImageResource,
+  type Message,
+  type Result,
+  type TabState,
+} from '../lib/types';
 
 const PREFIX = 'tab:';
 const BUDGET = 5 * 1024 * 1024;
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+function validResource(resource: ImageResource) {
+  if (!Array.isArray(resource.sources) || resource.sources.length > 20) return false;
+  if (resource.svg === undefined)
+    return typeof resource.url === 'string' && /^https?:\/\//.test(resource.url);
+  return (
+    resource.url === undefined &&
+    typeof resource.svg === 'string' &&
+    resource.svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg"') &&
+    new TextEncoder().encode(resource.svg).length <= SVG_MAX_BYTES &&
+    resource.sources.every((source) => source.type === 'inline-svg')
+  );
+}
 function updateCounts(result: Result) {
   result.summary.uniqueCount = result.resources.length;
   result.summary.referenceCount = result.resources.reduce(
@@ -63,13 +82,11 @@ export default defineBackground(() => {
     for (const other of others) {
       if (total <= BUDGET) break;
       total -= bytes(other);
-      // Keep a lightweight notice so an evicted tab never looks as though it has not been used.
       const replacement: TabState = {
         tabId: other.tabId,
         taskId: crypto.randomUUID(),
         status: 'idle',
         lastViewed: other.lastViewed,
-        notice: '会话空间已回收，请重新选择模块。',
       };
       states.set(other.tabId, replacement);
       total += bytes(replacement);
@@ -81,13 +98,11 @@ export default defineBackground(() => {
           taskId: replacement.taskId,
         })
         .catch(() => {});
-      state.notice = '已回收其他标签页的旧结果以释放会话空间。';
     }
     // Prefer releasing the single undo snapshot to truncating the current result.
     if (total > BUDGET && state.previousResult) {
       total -= bytes(state.previousResult);
       delete state.previousResult;
-      state.notice = '会话空间不足，上次结果已释放；当前结果仍可查看。';
     }
     for (const result of [state.progress, state.result]) {
       if (!result) continue;
@@ -138,7 +153,6 @@ export default defineBackground(() => {
       // The DOM selection still points at the new region. Require re-selection for scanning.
       state.stale = true;
       state.status = settledStatus(state.result);
-      state.notice = '已恢复上次结果。继续采集时请重新选择范围。';
       await save(state);
       await content(tabId, 'CANCEL', previousTask).catch(() => {});
       return { ok: true };
@@ -166,7 +180,6 @@ export default defineBackground(() => {
     state.append = command === 'APPEND';
     delete state.error;
     delete state.progress;
-    delete state.notice;
     await save(state);
     try {
       const reply = await content(tabId, command, state.taskId);
@@ -258,15 +271,12 @@ export default defineBackground(() => {
           )
             return;
           const incoming = message.result;
-          const merged = new Map((state.progress?.resources ?? []).map((item) => [item.url, item]));
+          const merged = new Map(
+            (state.progress?.resources ?? []).map((item) => [resourceKey(item), item]),
+          );
           for (const resource of incoming.resources) {
-            if (
-              typeof resource.url !== 'string' ||
-              !/^https?:\/\//.test(resource.url) ||
-              resource.sources.length > 20
-            )
-              return;
-            merged.set(resource.url, resource);
+            if (!validResource(resource)) return;
+            merged.set(resourceKey(resource), resource);
           }
           const reasons = [
             ...new Set([
@@ -283,10 +293,10 @@ export default defineBackground(() => {
             const previous = state.result;
             delete state.addedFrom;
             if (state.append && previous) {
-              const combined = new Map(previous.resources.map((item) => [item.url, item]));
-              for (const item of state.progress.resources) combined.set(item.url, item);
+              const combined = new Map(previous.resources.map((item) => [resourceKey(item), item]));
+              for (const item of state.progress.resources) combined.set(resourceKey(item), item);
               state.progress.resources = [...combined.values()].slice(0, 1000);
-              // Map keeps existing URLs in place. New URLs form a suffix even after truncation.
+              // Map keeps existing resources in place. New resources form a suffix.
               if (state.progress.resources.length > previous.resources.length)
                 state.addedFrom = previous.resources.length;
               if (combined.size > 1000)
