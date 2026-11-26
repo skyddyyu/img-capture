@@ -646,13 +646,14 @@ button:not(:disabled):hover {
 .detail-preview-arrow.next {
   right: 0;
 }
-.detail-preview-arrow:not(:disabled):hover {
-  color: white;
-}
 .detail-preview-arrow:not(:disabled):hover::before {
-  background: var(--green);
+  background: #e5efe7;
 }
-.detail-preview-arrow:not(:disabled):active::before {
+.detail-preview-arrow:is(:active:not(:disabled), [data-keyboard-active]) {
+  color: white;
+  opacity: 1;
+}
+.detail-preview-arrow:is(:active:not(:disabled), [data-keyboard-active])::before {
   background: #10583f;
 }
 .detail-preview-arrow:focus-visible {
@@ -661,6 +662,7 @@ button:not(:disabled):hover {
 .detail-preview-arrow:focus-visible::before {
   outline: 2px solid var(--green);
   outline-offset: 2px;
+  box-shadow: 0 0 0 2px white;
 }
 .detail-preview-arrow:disabled {
   opacity: 0.55;

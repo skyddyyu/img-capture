@@ -385,6 +385,8 @@ function Gallery({
   );
 }
 
+type ImageDirection = 'previous' | 'next';
+
 function Detail({
   result,
   index,
@@ -404,8 +406,41 @@ function Detail({
   const preview = usePreview(url);
   const [zoom, setZoom] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [keyboardDirection, setKeyboardDirection] = useState<ImageDirection | null>(null);
   const source = image.sources[0];
   const scroller = useRef<HTMLDivElement>(null);
+  const previousArrow = useRef<HTMLButtonElement>(null);
+  const nextArrow = useRef<HTMLButtonElement>(null);
+  const arrowToFocus = useRef<HTMLButtonElement | null>(null);
+  const keyboardFeedbackTimer = useRef<number | undefined>(undefined);
+
+  const moveImage = useCallback(
+    (direction: ImageDirection, fromKeyboard = false) => {
+      const nextIndex = index + (direction === 'next' ? 1 : -1);
+      if (nextIndex < 0 || nextIndex >= imageCount) return;
+
+      if (nextIndex === 0 && document.activeElement === previousArrow.current) {
+        arrowToFocus.current = nextArrow.current;
+      } else if (nextIndex === imageCount - 1 && document.activeElement === nextArrow.current) {
+        arrowToFocus.current = previousArrow.current;
+      }
+
+      window.clearTimeout(keyboardFeedbackTimer.current);
+      setKeyboardDirection(fromKeyboard ? direction : null);
+      if (fromKeyboard) {
+        keyboardFeedbackTimer.current = window.setTimeout(() => setKeyboardDirection(null), 240);
+      }
+      setIndex(nextIndex);
+    },
+    [index, imageCount, setIndex],
+  );
+
+  useLayoutEffect(() => {
+    arrowToFocus.current?.focus({ preventScroll: true });
+    arrowToFocus.current = null;
+  }, [index]);
+
+  useEffect(() => () => window.clearTimeout(keyboardFeedbackTimer.current), []);
   useEffect(() => {
     setZoom(null);
     scroller.current?.scrollTo(0, 0);
@@ -431,14 +466,12 @@ function Detail({
         return;
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault();
-        setIndex(
-          Math.max(0, Math.min(imageCount - 1, index + (event.key === 'ArrowRight' ? 1 : -1))),
-        );
+        moveImage(event.key === 'ArrowRight' ? 'next' : 'previous', true);
       }
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [index, imageCount, onBack, setIndex]);
+  }, [moveImage, onBack]);
   return (
     <section className="detail">
       <div className="detail-nav">
@@ -542,22 +575,26 @@ function Detail({
         {imageCount > 1 && (
           <>
             <button
+              ref={previousArrow}
               className="detail-preview-arrow previous"
               disabled={index === 0}
+              data-keyboard-active={keyboardDirection === 'previous' ? '' : undefined}
               aria-label="上一张"
               aria-keyshortcuts="ArrowLeft"
               title="上一张（←）"
-              onClick={() => setIndex(index - 1)}
+              onClick={() => moveImage('previous')}
             >
               <Icon name="chevron-left" size={22} />
             </button>
             <button
+              ref={nextArrow}
               className="detail-preview-arrow next"
               disabled={index === imageCount - 1}
+              data-keyboard-active={keyboardDirection === 'next' ? '' : undefined}
               aria-label="下一张"
               aria-keyshortcuts="ArrowRight"
               title="下一张（→）"
-              onClick={() => setIndex(index + 1)}
+              onClick={() => moveImage('next')}
             >
               <Icon name="chevron-right" size={22} />
             </button>

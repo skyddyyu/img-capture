@@ -378,8 +378,27 @@ try {
     const facts = await panel.locator('.detail-summary').boundingBox();
     const preview = await panel.locator('.detail-preview').boundingBox();
     assert.ok(facts.y + facts.height <= preview.y);
+    const back = panel.getByRole('button', { name: '返回列表', exact: true });
+    const previous = panel.getByRole('button', { name: '上一张', exact: true });
+    const next = panel.getByRole('button', { name: '下一张', exact: true });
+    const keyboardFeedback = panel.locator('.detail-preview-arrow[data-keyboard-active]');
     await panel.keyboard.press('ArrowRight');
+    await panel.locator('.detail-preview-arrow.next[data-keyboard-active]').waitFor();
+    assert.ok(await back.evaluate((button) => document.activeElement === button));
     assert.ok((await panel.locator('.detail-nav').innerText()).includes('2 / 10'));
+
+    await previous.focus();
+    await panel.keyboard.press('ArrowLeft');
+    await panel.locator('.detail-preview-arrow.previous[data-keyboard-active]').waitFor();
+    assert.ok(await previous.isDisabled());
+    assert.ok(await next.evaluate((button) => button.matches(':focus-visible')));
+    await keyboardFeedback.waitFor({ state: 'detached' });
+    await screenshot(panel, 'detail-keyboard-focus');
+    await panel.keyboard.press('ArrowLeft');
+    assert.equal(await keyboardFeedback.count(), 0);
+    assert.ok((await panel.locator('.detail-nav').innerText()).includes('1 / 10'));
+    await panel.keyboard.press('ArrowRight');
+
     await panel.locator('#image-url').focus();
     await panel.keyboard.press('ArrowLeft');
     assert.ok(
